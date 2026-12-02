@@ -877,3 +877,117 @@ go_memstats_heap_alloc_bytes 1.581062048e+09
 
 	testutil.RequireMetricsEqual(t, expected, acc.GetTelegrafMetrics(), testutil.IgnoreTime(), testutil.SortMetrics())
 }
+
+func TestPrometheusHTTPStatusHandling(t *testing.T) {
+	const acceptedBody = "monitor_request_accepted 1\n"
+	const okBody = "# HELP go_goroutines Number of goroutines that currently exist.\n" +
+		"# TYPE go_goroutines gauge\n" +
+		"go_goroutines 15\n"
+
+	tests := []struct {
+		name       string
+		statusCode int
+		body       string
+		wantErr    bool
+		wantMetric bool
+	}{
+		{
+			name:       "202 accepted discards body metrics",
+			statusCode: http.StatusAccepted,
+			body:       acceptedBody,
+		},
+		{
+			name:       "200 ok parses metrics",
+			statusCode: http.StatusOK,
+			body:       okBody,
+			wantMetric: true,
+		},
+		{
+			name:       "503 service unavailable returns error",
+			statusCode: http.StatusServiceUnavailable,
+			body:       acceptedBody,
+			wantErr:    true,
+		},
+		{
+			name:       "500 internal server error returns error",
+			statusCode: http.StatusInternalServerError,
+			body:       acceptedBody,
+			wantErr:    true,
+		},
+		{
+			name:       "400 bad request returns error",
+			statusCode: http.StatusBadRequest,
+			body:       acceptedBody,
+			wantErr:    true,
+		},
+		{
+			name:       "401 unauthorized returns error",
+			statusCode: http.StatusUnauthorized,
+			body:       acceptedBody,
+			wantErr:    true,
+		},
+		{
+			name:       "429 too many requests returns error",
+			statusCode: http.StatusTooManyRequests,
+			body:       acceptedBody,
+			wantErr:    true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.statusCode)
+				_, err := w.Write([]byte(tt.body))
+				require.NoError(t, err)
+			}))
+			defer ts.Close()
+
+			p := &Prometheus{
+				Log:                  testutil.Logger{},
+				URLs:                 []string{ts.URL},
+				EnableRequestMetrics: false,
+			}
+			require.NoError(t, p.Init())
+
+			parsed, err := url.Parse(ts.URL)
+			require.NoError(t, err)
+
+			var directAcc testutil.Accumulator
+			_, _, err = p.gatherURL(URLAndAddress{URL: parsed, OriginalURL: parsed}, &directAcc)
+			if tt.wantErr {
+				require.Error(t, err)
+				require.ErrorContains(t, err, "returned HTTP status")
+				require.ErrorContains(t, err, http.StatusText(tt.statusCode))
+			} else {
+				require.NoError(t, err)
+			}
+			assertPrometheusStatusMetrics(t, &directAcc, tt.wantMetric)
+
+			var acc testutil.Accumulator
+			require.NoError(t, p.Gather(&acc))
+			if tt.wantErr {
+				require.NotEmpty(t, acc.Errors)
+				require.ErrorContains(t, acc.Errors[0], "returned HTTP status")
+				require.ErrorContains(t, acc.Errors[0], http.StatusText(tt.statusCode))
+			} else {
+				require.Empty(t, acc.Errors)
+			}
+			assertPrometheusStatusMetrics(t, &acc, tt.wantMetric)
+		})
+	}
+}
+
+func assertPrometheusStatusMetrics(t *testing.T, acc *testutil.Accumulator, wantMetric bool) {
+	t.Helper()
+	if wantMetric {
+		value, ok := acc.FloatField("go_goroutines", "gauge")
+		require.True(t, ok)
+		require.Equal(t, 15.0, value)
+		require.Equal(t, uint64(1), acc.NMetrics())
+		return
+	}
+	require.Zero(t, acc.NMetrics())
+	require.False(t, acc.HasMeasurement("monitor_request_accepted"))
+	require.False(t, acc.HasMeasurement("go_goroutines"))
+}
