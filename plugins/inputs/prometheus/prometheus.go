@@ -466,6 +466,16 @@ func (p *Prometheus) gatherURL(u URLAndAddress, acc telegraf.Accumulator) (map[s
 
 	defer resp.Body.Close()
 
+	// 202 Accepted means the scrape was accepted for asynchronous collection.
+	// Drain the body so the connection can be reused, but do not parse or emit
+	// any metrics from the acknowledgement payload.
+	if resp.StatusCode == http.StatusAccepted {
+		if _, err = io.Copy(io.Discard, resp.Body); err != nil {
+			return requestFields, tags, fmt.Errorf("error discarding body: %w", err)
+		}
+		return requestFields, tags, nil
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		return requestFields, tags, fmt.Errorf("%q returned HTTP status %q", u.URL, resp.Status)
 	}
