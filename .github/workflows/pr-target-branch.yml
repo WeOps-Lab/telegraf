@@ -15,10 +15,10 @@ jobs:
       - name: debug
         run: echo Target is ${{ github.event.pull_request.base.ref }}
       - name: success
-        if: github.event.pull_request.base.ref == 'master'
+        if: github.event.pull_request.base.ref == 'master' || github.event.pull_request.base.ref == 'bklite'
         run: exit 0
       - name: error
-        if: github.event.pull_request.base.ref != 'master'
+        if: github.event.pull_request.base.ref != 'master' && github.event.pull_request.base.ref != 'bklite'
         run: |
-          echo "Pull-request is not based on master, please rebase"
+          echo "Pull-request must target master or bklite"
           exit 1
