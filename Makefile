@@ -3,7 +3,10 @@ ifneq (,$(filter $(OS),Windows_NT Windows))
 endif
 
 cat := $(if $(filter $(OS),sh.exe),type,cat)
-next_version := $(shell $(cat) build_version.txt)
+# BKLite package version (x.y.z). build_version.txt is this number, not the
+# upstream Telegraf release. Upstream stays in upstream_version and is printed
+# only by --upstream-version.
+bklite_version := $(shell $(cat) build_version.txt)
 tag := $(shell git describe --exact-match --tags 2>/dev/null)
 
 branch := $(shell git rev-parse --abbrev-ref HEAD)
@@ -11,19 +14,19 @@ commit := $(shell git rev-parse --short=8 HEAD)
 upstream_version ?= 1.36.4
 
 ifdef NIGHTLY
-	version := $(next_version)
+	version := $(bklite_version)
 	rpm_version := nightly
 	rpm_iteration := 0
 	deb_version := nightly
 	deb_iteration := 0
 	tar_version := nightly
 else ifeq ($(tag),)
-	version := $(next_version)
-	rpm_version := $(version)~$(commit)-0
-	rpm_iteration := 0
-	deb_version := $(version)~$(commit)-0
-	deb_iteration := 0
-	tar_version := $(version)~$(commit)
+	version := $(bklite_version)
+	rpm_version := $(version)-1
+	rpm_iteration := 1
+	deb_version := $(version)-1
+	deb_iteration := 1
+	tar_version := $(version)
 else ifneq ($(findstring -rc,$(tag)),)
 	version := $(word 1,$(subst -, ,$(tag)))
 	version := $(version:v%=%)
@@ -41,7 +44,8 @@ else ifneq ($(filter bklite-%,$(tag)),)
 	deb_iteration := 1
 	tar_version := $(version)
 else
-	version := $(tag:v%=%)
+	# An exact upstream tag such as v1.36.4 must not become the package version.
+	version := $(bklite_version)
 	rpm_version := $(version)-1
 	rpm_iteration := 1
 	deb_version := $(version)-1
@@ -55,11 +59,9 @@ GOARCH ?= $(shell go env GOARCH)
 HOSTGO := env -u GOOS -u GOARCH -u GOARM -- go
 INTERNAL_PKG=github.com/influxdata/telegraf/internal
 LDFLAGS := $(LDFLAGS) -X $(INTERNAL_PKG).Commit=$(commit) -X $(INTERNAL_PKG).Branch=$(branch) -X $(INTERNAL_PKG).Upstream=$(upstream_version)
-ifneq ($(tag),)
-	LDFLAGS += -X $(INTERNAL_PKG).Version=$(version)
-else
-	LDFLAGS += -X $(INTERNAL_PKG).Version=$(version)-$(commit)
-endif
+# Node-management stores --version stdout as the package version, so this is
+# the x.y.z number only. Do not append the commit and do not pass upstream_version.
+LDFLAGS += -X $(INTERNAL_PKG).Version=$(version)
 
 # Go built-in race detector works only for 64 bits architectures.
 ifneq ($(GOARCH), 386)
@@ -120,7 +122,7 @@ deps:
 
 .PHONY: version
 version:
-	@echo $(version)-$(commit)
+	@echo $(version)
 
 build_tools:
 	$(HOSTGO) build -o ./tools/custom_builder/custom_builder$(EXEEXT) ./tools/custom_builder

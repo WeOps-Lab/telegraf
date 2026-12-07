@@ -1,6 +1,14 @@
 <!-- markdownlint-disable MD024 -->
 # Changelog
 
+## v0.6.0 [2026-12-07]
+
+### Important Changes
+
+- `bklite` Upgrade the product package from 0.5.2 to 0.6.0. Upstream
+  Telegraf moves from 1.32.1 to 1.36.4. `--version` and the `version`
+  subcommand print 0.6.0. `--upstream-version` prints 1.36.4.
+
 ## v1.36.4 [2025-11-17]
 
 ### Bugfixes

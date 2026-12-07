@@ -35,7 +35,7 @@ func TestSelfPlugin(t *testing.T) {
 		},
 		map[string]string{
 			"test":    "foo",
-			"version": "unknown",
+			"version": "0.6.0",
 		},
 	)
 	acc.ClearMetrics()
@@ -49,7 +49,7 @@ func TestSelfPlugin(t *testing.T) {
 		},
 		map[string]string{
 			"test":    "foo",
-			"version": "unknown",
+			"version": "0.6.0",
 		},
 	)
 	acc.ClearMetrics()
@@ -68,7 +68,7 @@ func TestSelfPlugin(t *testing.T) {
 		},
 		map[string]string{
 			"test":    "foo",
-			"version": "unknown",
+			"version": "0.6.0",
 		},
 	)
 }
@@ -160,19 +160,19 @@ func TestPerInstance(t *testing.T) {
 	expected := []telegraf.Metric{
 		metric.New(
 			"internal_mytest",
-			map[string]string{"_id": "id-0", "test": "foo", "version": "unknown"},
+			map[string]string{"_id": "id-0", "test": "foo", "version": "0.6.0"},
 			map[string]interface{}{"calls": 100, "writes": 300},
 			time.Unix(0, 0),
 		),
 		metric.New(
 			"internal_mytest",
-			map[string]string{"_id": "id-1", "test": "foo", "version": "unknown"},
+			map[string]string{"_id": "id-1", "test": "foo", "version": "0.6.0"},
 			map[string]interface{}{"calls": 101, "writes": 303},
 			time.Unix(0, 0),
 		),
 		metric.New(
 			"internal_mytest",
-			map[string]string{"_id": "id-2", "test": "foo", "version": "unknown"},
+			map[string]string{"_id": "id-2", "test": "foo", "version": "0.6.0"},
 			map[string]interface{}{"calls": 102, "writes": 306},
 			time.Unix(0, 0),
 		),
@@ -244,13 +244,13 @@ func TestAccumulatedPerType(t *testing.T) {
 	expected := []telegraf.Metric{
 		metric.New(
 			"internal_mytest",
-			map[string]string{"test": "foo", "version": "unknown"},
+			map[string]string{"test": "foo", "version": "0.6.0"},
 			map[string]interface{}{"calls": 21, "writes": 63},
 			time.Unix(0, 0),
 		),
 		metric.New(
 			"internal_mytest",
-			map[string]string{"test": "bar", "version": "unknown"},
+			map[string]string{"test": "bar", "version": "0.6.0"},
 			map[string]interface{}{"calls": 201, "writes": 402},
 			time.Unix(0, 0),
 		),

@@ -37,9 +37,11 @@ var (
 	reGoVer = regexp.MustCompile(`go([^\s]+).*`)
 )
 
-// Set via LDFLAGS -X
+// Set via LDFLAGS -X. Version is the BKLite package version (keep it aligned
+// with build_version.txt). Upstream is the official Telegraf release and is
+// printed only by --upstream-version.
 var (
-	Version  = "unknown"
+	Version  = "0.6.0"
 	Upstream = "1.36.4"
 	Branch   = ""
 	Commit   = ""

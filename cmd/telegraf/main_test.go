@@ -435,10 +435,10 @@ func TestCommandVersion(t *testing.T) {
 		ExpectedOutput string
 	}{
 		{
-			Version:        "0.5.0",
+			Version:        "0.6.0",
 			Branch:         "bklite",
 			Commit:         "abcdef",
-			ExpectedOutput: "0.5.0\n",
+			ExpectedOutput: "0.6.0\n",
 		},
 		{
 			ExpectedOutput: "unknown\n",
@@ -472,10 +472,10 @@ func TestFlagVersion(t *testing.T) {
 		ExpectedOutput string
 	}{
 		{
-			Version:        "0.5.0",
+			Version:        "0.6.0",
 			Branch:         "bklite",
 			Commit:         "abcdef",
-			ExpectedOutput: "0.5.0\n",
+			ExpectedOutput: "0.6.0\n",
 		},
 		{
 			ExpectedOutput: "unknown\n",
@@ -504,13 +504,19 @@ func TestFlagUpstreamVersion(t *testing.T) {
 	orig := internal.Upstream
 	t.Cleanup(func() { internal.Upstream = orig })
 	internal.Upstream = "1.36.4"
-	internal.Version = "0.5.0"
+	internal.Version = "0.6.0"
 
 	buf := new(bytes.Buffer)
-	args := append(os.Args[0:1], "--upstream-version")
+	args := []string{os.Args[0], "--upstream-version"}
 	err := runApp(args, buf, NewMockServer(), NewMockConfig(buf), NewMockTelegraf())
 	require.NoError(t, err)
 	require.Equal(t, "1.36.4\n", buf.String())
+
+	buf.Reset()
+	versionArgs := []string{os.Args[0], "--version"}
+	err = runApp(versionArgs, buf, NewMockServer(), NewMockConfig(buf), NewMockTelegraf())
+	require.NoError(t, err)
+	require.Equal(t, "0.6.0\n", buf.String())
 }
 
 func TestGlobablBoolFlags(t *testing.T) {
