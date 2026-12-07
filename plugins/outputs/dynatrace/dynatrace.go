@@ -52,7 +52,7 @@ func (*Dynatrace) SampleConfig() string {
 }
 
 // Connect Connects the Dynatrace output plugin to the Telegraf stream
-func (d *Dynatrace) Connect() error {
+func (*Dynatrace) Connect() error {
 	return nil
 }
 
@@ -67,10 +67,9 @@ func (d *Dynatrace) Write(metrics []telegraf.Metric) error {
 		return nil
 	}
 
-	lines := []string{}
-
+	lines := make([]string, 0, len(metrics))
 	for _, tm := range metrics {
-		dims := []dimensions.Dimension{}
+		dims := make([]dimensions.Dimension, 0, len(tm.TagList()))
 		for _, tag := range tm.TagList() {
 			// Ignore special tags for histogram and summary types.
 			switch tm.Type() {
@@ -211,7 +210,7 @@ func (d *Dynatrace) Init() error {
 		Timeout: time.Duration(d.Timeout),
 	}
 
-	dims := []dimensions.Dimension{}
+	dims := make([]dimensions.Dimension, 0, len(d.DefaultDimensions))
 	for key, value := range d.DefaultDimensions {
 		dims = append(dims, dimensions.NewDimension(key, value))
 	}
@@ -232,8 +231,8 @@ func init() {
 
 func (d *Dynatrace) getTypeOption(metric telegraf.Metric, field *telegraf.Field) dynatrace_metric.MetricOption {
 	metricName := metric.Name() + "." + field.Key
-	if d.isCounterMetricsMatch(d.AddCounterMetrics, metricName) ||
-		d.isCounterMetricsPatternsMatch(d.AddCounterMetricsPatterns, metricName) {
+	if isCounterMetricsMatch(d.AddCounterMetrics, metricName) ||
+		isCounterMetricsPatternsMatch(d.AddCounterMetricsPatterns, metricName) {
 		switch v := field.Value.(type) {
 		case float64:
 			return dynatrace_metric.WithFloatCounterValueDelta(v)
@@ -262,7 +261,7 @@ func (d *Dynatrace) getTypeOption(metric telegraf.Metric, field *telegraf.Field)
 	return nil
 }
 
-func (d *Dynatrace) isCounterMetricsMatch(counterMetrics []string, metricName string) bool {
+func isCounterMetricsMatch(counterMetrics []string, metricName string) bool {
 	for _, i := range counterMetrics {
 		if i == metricName {
 			return true
@@ -271,7 +270,7 @@ func (d *Dynatrace) isCounterMetricsMatch(counterMetrics []string, metricName st
 	return false
 }
 
-func (d *Dynatrace) isCounterMetricsPatternsMatch(counterPatterns []string, metricName string) bool {
+func isCounterMetricsPatternsMatch(counterPatterns []string, metricName string) bool {
 	for _, pattern := range counterPatterns {
 		regex, err := regexp.Compile(pattern)
 		if err == nil && regex.MatchString(metricName) {

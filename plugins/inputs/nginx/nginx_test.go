@@ -28,7 +28,7 @@ Reading: 8 Writing: 125 Waiting: 946
 
 // Verify that nginx tags are properly parsed based on the server
 func TestNginxTags(t *testing.T) {
-	urls := []string{"http://localhost/endpoint", "http://localhost:80/endpoint"}
+	urls := []string{"http://localhost/endpoint", "http://localhost:80/endpoint", "http+unix://localhost/endpoint"}
 	for _, url1 := range urls {
 		addr, err := url.Parse(url1)
 		require.NoError(t, err)
@@ -46,11 +46,16 @@ func TestNginxGeneratesMetrics(t *testing.T) {
 		} else if r.URL.Path == "/tengine_status" {
 			rsp = tengineSampleResponse
 		} else {
-			require.Fail(t, "Cannot handle request")
+			w.WriteHeader(http.StatusInternalServerError)
+			t.Errorf("Cannot handle request, unknown path")
+			return
 		}
 
-		_, err := fmt.Fprintln(w, rsp)
-		require.NoError(t, err)
+		if _, err := fmt.Fprintln(w, rsp); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			t.Error(err)
+			return
+		}
 	}))
 	defer ts.Close()
 

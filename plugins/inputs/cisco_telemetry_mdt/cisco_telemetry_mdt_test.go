@@ -1,7 +1,6 @@
 package cisco_telemetry_mdt
 
 import (
-	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -979,7 +978,7 @@ func TestTCPDialoutOverflow(t *testing.T) {
 		MsgLen        uint32
 	}{MsgLen: uint32(1000000000)}
 
-	addr := c.Address()
+	addr := c.listener.Addr()
 	conn, err := net.Dial(addr.Network(), addr.String())
 	require.NoError(t, err)
 	require.NoError(t, binary.Write(conn, binary.BigEndian, hdr))
@@ -1104,7 +1103,7 @@ func TestTCPDialoutMultiple(t *testing.T) {
 		MsgLen        uint32
 	}{}
 
-	addr := c.Address()
+	addr := c.listener.Addr()
 	conn, err := net.Dial(addr.Network(), addr.String())
 	require.NoError(t, err)
 
@@ -1186,11 +1185,11 @@ func TestGRPCDialoutError(t *testing.T) {
 	err := c.Start(acc)
 	require.NoError(t, err)
 
-	addr := c.Address()
+	addr := c.listener.Addr()
 	conn, err := grpc.NewClient(addr.String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
 	client := mdtdialout.NewGRPCMdtDialoutClient(conn)
-	stream, err := client.MdtDialout(context.Background())
+	stream, err := client.MdtDialout(t.Context())
 	require.NoError(t, err)
 
 	args := &mdtdialout.MdtDialoutArgs{Errors: "foobar"}
@@ -1201,7 +1200,7 @@ func TestGRPCDialoutError(t *testing.T) {
 	require.True(t, err == nil || errors.Is(err, io.EOF))
 	c.Stop()
 
-	require.Equal(t, []error{errors.New("GRPC dialout error: foobar")}, acc.Errors)
+	require.Equal(t, []error{errors.New("error during GRPC dialout: foobar")}, acc.Errors)
 }
 
 func TestGRPCDialoutMultiple(t *testing.T) {
@@ -1220,12 +1219,12 @@ func TestGRPCDialoutMultiple(t *testing.T) {
 	require.NoError(t, err)
 	tel := mockTelemetryMessage()
 
-	addr := c.Address()
+	addr := c.listener.Addr()
 	conn, err := grpc.NewClient(addr.String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
-	require.True(t, conn.WaitForStateChange(context.Background(), connectivity.Connecting))
+	require.True(t, conn.WaitForStateChange(t.Context(), connectivity.Connecting))
 	client := mdtdialout.NewGRPCMdtDialoutClient(conn)
-	stream, err := client.MdtDialout(context.TODO())
+	stream, err := client.MdtDialout(t.Context())
 	require.NoError(t, err)
 
 	data, err := proto.Marshal(tel)
@@ -1235,9 +1234,9 @@ func TestGRPCDialoutMultiple(t *testing.T) {
 
 	conn2, err := grpc.NewClient(addr.String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
-	require.True(t, conn.WaitForStateChange(context.Background(), connectivity.Connecting))
+	require.True(t, conn.WaitForStateChange(t.Context(), connectivity.Connecting))
 	client2 := mdtdialout.NewGRPCMdtDialoutClient(conn2)
-	stream2, err := client2.MdtDialout(context.TODO())
+	stream2, err := client2.MdtDialout(t.Context())
 	require.NoError(t, err)
 
 	tel.EncodingPath = "type:model/parallel/path"
@@ -1262,7 +1261,7 @@ func TestGRPCDialoutMultiple(t *testing.T) {
 	c.Stop()
 	require.NoError(t, conn.Close())
 
-	require.Equal(t, []error{errors.New("GRPC dialout error: testclose"), errors.New("GRPC dialout error: testclose")}, acc.Errors)
+	require.Equal(t, []error{errors.New("error during GRPC dialout: testclose"), errors.New("error during GRPC dialout: testclose")}, acc.Errors)
 
 	tags := map[string]string{
 		"path":         "type:model/some/path",
@@ -1297,7 +1296,7 @@ func TestGRPCDialoutKeepalive(t *testing.T) {
 		Log:            testutil.Logger{},
 		Transport:      "grpc",
 		ServiceAddress: "127.0.0.1:0",
-		EnforcementPolicy: GRPCEnforcementPolicy{
+		EnforcementPolicy: grpcEnforcementPolicy{
 			PermitKeepaliveWithoutCalls: true,
 			KeepaliveMinTime:            0,
 		},
@@ -1306,11 +1305,11 @@ func TestGRPCDialoutKeepalive(t *testing.T) {
 	err := c.Start(acc)
 	require.NoError(t, err)
 
-	addr := c.Address()
+	addr := c.listener.Addr()
 	conn, err := grpc.NewClient(addr.String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
 	client := mdtdialout.NewGRPCMdtDialoutClient(conn)
-	stream, err := client.MdtDialout(context.Background())
+	stream, err := client.MdtDialout(t.Context())
 	require.NoError(t, err)
 
 	tel := mockTelemetryMessage()

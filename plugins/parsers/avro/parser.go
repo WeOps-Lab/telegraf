@@ -131,17 +131,35 @@ func (p *Parser) Parse(buf []byte) ([]telegraf.Metric, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Cast to string-to-interface
-	codecSchema, ok := native.(map[string]interface{})
-	if !ok {
+
+	// Handle single records and arrays at root level
+	switch v := native.(type) {
+	case map[string]interface{}:
+		m, err := p.createMetric(v, schema)
+		if err != nil {
+			return nil, err
+		}
+		return []telegraf.Metric{m}, nil
+	case []interface{}:
+		metrics := make([]telegraf.Metric, 0, len(v))
+		for idx, item := range v {
+			record, ok := item.(map[string]interface{})
+			if !ok {
+				p.Log.Warnf("Skipping non-record array element at index %d (type %T)", idx, item)
+				continue
+			}
+			m, err := p.createMetric(record, schema)
+			if err != nil {
+				p.Log.Warnf("Skipping array element at index %d due to error during metric creation: %v", idx, err)
+				continue
+			}
+			metrics = append(metrics, m)
+		}
+		return metrics, nil
+
+	default:
 		return nil, fmt.Errorf("native is of unsupported type %T", native)
 	}
-	m, err := p.createMetric(codecSchema, schema)
-	if err != nil {
-		return nil, err
-	}
-
-	return []telegraf.Metric{m}, nil
 }
 
 func (p *Parser) ParseLine(line string) (telegraf.Metric, error) {
@@ -180,6 +198,41 @@ func (p *Parser) flattenField(fldName string, fldVal map[string]interface{}) map
 	return ret
 }
 
+func (p *Parser) flattenItem(fld string, fldVal interface{}) (map[string]interface{}, error) {
+	sep := flatten.SeparatorStyle{
+		Before: "",
+		Middle: p.FieldSeparator,
+		After:  "",
+	}
+	candidate := make(map[string]interface{})
+	candidate[fld] = fldVal
+
+	var flat map[string]interface{}
+	var err error
+	// Exactly how we flatten is decided by p.UnionMode
+	if p.UnionMode == "flatten" {
+		flat, err = flatten.Flatten(candidate, "", sep)
+		if err != nil {
+			return nil, fmt.Errorf("flatten candidate %q failed: %w", candidate, err)
+		}
+	} else {
+		// "nullable" or "any"
+		typedVal, ok := candidate[fld].(map[string]interface{})
+		if !ok {
+			// the "key" is not a string, so ...
+			// most likely an array?  Do the default thing
+			// and flatten the candidate.
+			flat, err = flatten.Flatten(candidate, "", sep)
+			if err != nil {
+				return nil, fmt.Errorf("flatten candidate %q failed: %w", candidate, err)
+			}
+		} else {
+			flat = p.flattenField(fld, typedVal)
+		}
+	}
+	return flat, nil
+}
+
 func (p *Parser) createMetric(data map[string]interface{}, schema string) (telegraf.Metric, error) {
 	// Tags differ from fields, in that tags are inherently strings.
 	// fields can be of any type.
@@ -193,12 +246,18 @@ func (p *Parser) createMetric(data map[string]interface{}, schema string) (teleg
 	// Avro doesn't have a Tag/Field distinction, so we have to tell
 	// Telegraf which items are our tags.
 	for _, tag := range p.Tags {
-		sTag, err := internal.ToString(data[tag])
-		if err != nil {
-			p.Log.Warnf("Could not convert %v to string for tag %q: %v", data[tag], tag, err)
-			continue
+		flat, flattenErr := p.flattenItem(tag, data[tag])
+		if flattenErr != nil {
+			return nil, fmt.Errorf("flatten tag %q failed: %w", tag, flattenErr)
 		}
-		tags[tag] = sTag
+		for k, v := range flat {
+			sTag, stringErr := internal.ToString(v)
+			if stringErr != nil {
+				p.Log.Warnf("Could not convert %v to string for tag %q: %v", data[tag], tag, stringErr)
+				continue
+			}
+			tags[k] = sTag
+		}
 	}
 	var fieldList []string
 	if len(p.Fields) != 0 {
@@ -215,37 +274,8 @@ func (p *Parser) createMetric(data map[string]interface{}, schema string) (teleg
 	}
 	// We need to flatten out our fields.  The default (the separator
 	// string is empty) is equivalent to what streamreactor does.
-	sep := flatten.SeparatorStyle{
-		Before: "",
-		Middle: p.FieldSeparator,
-		After:  "",
-	}
 	for _, fld := range fieldList {
-		candidate := make(map[string]interface{})
-		candidate[fld] = data[fld] // 1-item map
-		var flat map[string]interface{}
-		var err error
-		// Exactly how we flatten is decided by p.UnionMode
-		if p.UnionMode == "flatten" {
-			flat, err = flatten.Flatten(candidate, "", sep)
-			if err != nil {
-				return nil, fmt.Errorf("flatten candidate %q failed: %w", candidate, err)
-			}
-		} else {
-			// "nullable" or "any"
-			typedVal, ok := candidate[fld].(map[string]interface{})
-			if !ok {
-				// the "key" is not a string, so ...
-				// most likely an array?  Do the default thing
-				// and flatten the candidate.
-				flat, err = flatten.Flatten(candidate, "", sep)
-				if err != nil {
-					return nil, fmt.Errorf("flatten candidate %q failed: %w", candidate, err)
-				}
-			} else {
-				flat = p.flattenField(fld, typedVal)
-			}
-		}
+		flat, err := p.flattenItem(fld, data[fld])
 		if err != nil {
 			return nil, fmt.Errorf("flatten field %q failed: %w", fld, err)
 		}

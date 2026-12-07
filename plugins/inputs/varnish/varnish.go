@@ -58,7 +58,6 @@ var (
 
 type runner func(cmdName string, useSudo bool, args []string, timeout config.Duration) (*bytes.Buffer, error)
 
-// Varnish is used to store configuration values
 type Varnish struct {
 	Stats         []string
 	Binary        string
@@ -164,7 +163,7 @@ func (s *Varnish) Gather(acc telegraf.Accumulator) error {
 }
 
 // Prepare varnish cli tools arguments
-func (s *Varnish) prepareCmdArgs() ([]string, []string) {
+func (s *Varnish) prepareCmdArgs() (adm, stats []string) {
 	// default varnishadm arguments
 	admArgs := []string{"vcl.list", "-j"}
 
@@ -408,7 +407,6 @@ func init() {
 			UseSudo:         false,
 			InstanceName:    "",
 			Timeout:         defaultTimeout,
-			Regexps:         []string{},
 		}
 	})
 }

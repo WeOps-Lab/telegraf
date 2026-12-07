@@ -3,27 +3,30 @@ ifneq (,$(filter $(OS),Windows_NT Windows))
 endif
 
 cat := $(if $(filter $(OS),sh.exe),type,cat)
-next_version := $(shell $(cat) build_version.txt)
+# BKLite package version (x.y.z). build_version.txt is this number, not the
+# upstream Telegraf release. Upstream stays in upstream_version and is printed
+# only by --upstream-version.
+bklite_version := $(shell $(cat) build_version.txt)
 tag := $(shell git describe --exact-match --tags 2>/dev/null)
 
 branch := $(shell git rev-parse --abbrev-ref HEAD)
 commit := $(shell git rev-parse --short=8 HEAD)
-upstream_version ?= 1.32.1
+upstream_version ?= 1.36.4
 
 ifdef NIGHTLY
-	version := $(next_version)
+	version := $(bklite_version)
 	rpm_version := nightly
 	rpm_iteration := 0
 	deb_version := nightly
 	deb_iteration := 0
 	tar_version := nightly
 else ifeq ($(tag),)
-	version := $(next_version)
-	rpm_version := $(version)~$(commit)-0
-	rpm_iteration := 0
-	deb_version := $(version)~$(commit)-0
-	deb_iteration := 0
-	tar_version := $(version)~$(commit)
+	version := $(bklite_version)
+	rpm_version := $(version)-1
+	rpm_iteration := 1
+	deb_version := $(version)-1
+	deb_iteration := 1
+	tar_version := $(version)
 else ifneq ($(findstring -rc,$(tag)),)
 	version := $(word 1,$(subst -, ,$(tag)))
 	version := $(version:v%=%)
@@ -41,7 +44,8 @@ else ifneq ($(filter bklite-%,$(tag)),)
 	deb_iteration := 1
 	tar_version := $(version)
 else
-	version := $(tag:v%=%)
+	# An exact upstream tag such as v1.36.4 must not become the package version.
+	version := $(bklite_version)
 	rpm_version := $(version)-1
 	rpm_iteration := 1
 	deb_version := $(version)-1
@@ -55,11 +59,9 @@ GOARCH ?= $(shell go env GOARCH)
 HOSTGO := env -u GOOS -u GOARCH -u GOARM -- go
 INTERNAL_PKG=github.com/influxdata/telegraf/internal
 LDFLAGS := $(LDFLAGS) -X $(INTERNAL_PKG).Commit=$(commit) -X $(INTERNAL_PKG).Branch=$(branch) -X $(INTERNAL_PKG).Upstream=$(upstream_version)
-ifneq ($(tag),)
-	LDFLAGS += -X $(INTERNAL_PKG).Version=$(version)
-else
-	LDFLAGS += -X $(INTERNAL_PKG).Version=$(version)-$(commit)
-endif
+# Node-management stores --version stdout as the package version, so this is
+# the x.y.z number only. Do not append the commit and do not pass upstream_version.
+LDFLAGS += -X $(INTERNAL_PKG).Version=$(version)
 
 # Go built-in race detector works only for 64 bits architectures.
 ifneq ($(GOARCH), 386)
@@ -120,7 +122,7 @@ deps:
 
 .PHONY: version
 version:
-	@echo $(version)-$(commit)
+	@echo $(version)
 
 build_tools:
 	$(HOSTGO) build -o ./tools/custom_builder/custom_builder$(EXEEXT) ./tools/custom_builder
@@ -188,7 +190,7 @@ vet:
 .PHONY: lint-install
 lint-install:
 	@echo "Installing golangci-lint"
-	go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.61.0
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.5.0
 
 	@echo "Installing markdownlint"
 	npm install -g markdownlint-cli
@@ -214,6 +216,19 @@ lint-branch:
 		exit 1; \
 	}
 	golangci-lint run
+
+.PHONY: vuln-install
+vuln-install:
+	@echo "Installing govulncheck"
+	go install golang.org/x/vuln/cmd/govulncheck@latest
+
+.PHONY: vuln
+vuln:
+	@which govulncheck >/dev/null 2>&1 || { \
+		echo "govulncheck not found, please run: make vuln-install"; \
+		exit 1; \
+	}
+	govulncheck ./...
 
 .PHONY: tidy
 tidy:
@@ -265,8 +280,8 @@ plugins/parsers/influx/machine.go: plugins/parsers/influx/machine.go.rl
 
 .PHONY: ci
 ci:
-	docker build -t quay.io/influxdb/telegraf-ci:1.23.1 - < scripts/ci.docker
-	docker push quay.io/influxdb/telegraf-ci:1.23.1
+	docker build -t quay.io/influxdb/telegraf-ci:1.25.4 - < scripts/ci.docker
+	docker push quay.io/influxdb/telegraf-ci:1.25.4
 
 .PHONY: install
 install: $(buildbin)
@@ -303,7 +318,7 @@ mipsel += mipsel.deb linux_mipsel.tar.gz
 .PHONY: mipsel
 mipsel:
 	@ echo $(mipsel)
-loong64 += linux_loong64.tar.gz loong64.deb loong64.rpm
+loong64 += linux_loong64.tar.gz loong64.deb loongarch64.rpm
 .PHONY: loong64
 loong64:
 	@ echo $(loong64)
@@ -389,6 +404,7 @@ $(include_packages):
 			--rpm-posttrans scripts/rpm/post-install.sh \
 			--rpm-os ${GOOS} \
 			--rpm-tag "Requires(pre): /usr/sbin/useradd" \
+			--rpm-tag "Recommends: influxdata-archive-keyring" \
 			--name telegraf \
 			--version $(version) \
 			--iteration $(rpm_iteration) \
@@ -411,6 +427,7 @@ $(include_packages):
 			--after-remove scripts/deb/post-remove.sh \
 			--before-remove scripts/deb/pre-remove.sh \
 			--description "Plugin-driven server agent for reporting metrics into InfluxDB." \
+			--deb-recommends "influxdata-archive-keyring" \
 			--name telegraf \
 			--version $(version) \
 			--iteration $(deb_iteration) \
@@ -449,8 +466,8 @@ mipsel.deb linux_mipsel.tar.gz: export GOARCH := mipsle
 riscv64.deb riscv64.rpm linux_riscv64.tar.gz: export GOOS := linux
 riscv64.deb riscv64.rpm linux_riscv64.tar.gz: export GOARCH := riscv64
 
-loong64.deb loong64.rpm linux_loong64.tar.gz: export GOOS := linux
-loong64.deb loong64.rpm linux_loong64.tar.gz: export GOARCH := loong64
+loong64.deb loongarch64.rpm linux_loong64.tar.gz: export GOOS := linux
+loong64.deb loongarch64.rpm linux_loong64.tar.gz: export GOARCH := loong64
 
 s390x.deb s390x.rpm linux_s390x.tar.gz: export GOOS := linux
 s390x.deb s390x.rpm linux_s390x.tar.gz: export GOARCH := s390x

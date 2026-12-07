@@ -331,7 +331,6 @@ var testEsAggregationData = []esAggregationQueryTest{
 			FilterQuery:     "response: 200",
 			DateField:       "@timestamp",
 			QueryPeriod:     queryPeriod,
-			Tags:            []string{},
 			mapMetricFields: map[string]string{},
 		},
 		nil,
@@ -357,7 +356,6 @@ var testEsAggregationData = []esAggregationQueryTest{
 			MetricFunction:  "max",
 			DateField:       "@timestamp",
 			QueryPeriod:     queryPeriod,
-			Tags:            []string{},
 			mapMetricFields: map[string]string{"size": "long"},
 		},
 		[]aggregationQueryData{
@@ -388,7 +386,6 @@ var testEsAggregationData = []esAggregationQueryTest{
 			MetricFunction:  "average",
 			DateField:       "@timestamp",
 			QueryPeriod:     queryPeriod,
-			Tags:            []string{},
 			mapMetricFields: map[string]string{"size": "long"},
 		},
 		nil,
@@ -405,7 +402,6 @@ var testEsAggregationData = []esAggregationQueryTest{
 			MetricFields:    []string{"none"},
 			DateField:       "@timestamp",
 			QueryPeriod:     queryPeriod,
-			Tags:            []string{},
 			mapMetricFields: map[string]string{},
 		},
 		nil,
@@ -421,7 +417,6 @@ var testEsAggregationData = []esAggregationQueryTest{
 			MeasurementName: "measurement11",
 			DateField:       "@timestamp",
 			QueryPeriod:     queryPeriod,
-			Tags:            []string{},
 			mapMetricFields: map[string]string{},
 		},
 		nil,
@@ -439,7 +434,6 @@ var testEsAggregationData = []esAggregationQueryTest{
 			MetricFunction:  "avg",
 			DateField:       "@notatimestamp",
 			QueryPeriod:     queryPeriod,
-			Tags:            []string{},
 			mapMetricFields: map[string]string{"size": "long"},
 		},
 		[]aggregationQueryData{
@@ -496,7 +490,6 @@ var testEsAggregationData = []esAggregationQueryTest{
 			DateField:       "@timestamp",
 			DateFieldFormat: "yyyy",
 			QueryPeriod:     queryPeriod,
-			Tags:            []string{},
 			mapMetricFields: map[string]string{},
 		},
 		nil,
@@ -589,14 +582,13 @@ func setupIntegrationTest(t *testing.T) (*testutil.Container, error) {
 		return &container, err
 	}
 
-	_, err = bulkRequest.Do(context.Background())
+	_, err = bulkRequest.Do(t.Context())
 	if err != nil {
 		return &container, err
 	}
 
 	// force elastic to refresh indexes to get new batch data
-	ctx := context.Background()
-	_, err = e.esClient.Refresh().Do(ctx)
+	_, err = e.esClient.Refresh().Do(t.Context())
 	if err != nil {
 		return &container, err
 	}
@@ -707,7 +699,7 @@ func TestElasticsearchQueryIntegration_getMetricFields(t *testing.T) {
 		tests = append(tests, test{
 			"getMetricFields " + d.queryName,
 			e,
-			args{context.Background(), d.testAggregationQueryInput},
+			args{t.Context(), d.testAggregationQueryInput},
 			d.testAggregationQueryInput.mapMetricFields,
 			d.wantGetMetricFieldsErr,
 		})

@@ -17,15 +17,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/influxdata/telegraf"
+	"github.com/influxdata/telegraf/config"
 	"github.com/influxdata/telegraf/internal/choice"
 	"github.com/influxdata/telegraf/testutil"
 )
 
-type MockClient struct {
+type mockClient struct {
 	InfoF             func() (system.Info, error)
-	ContainerListF    func(options container.ListOptions) ([]types.Container, error)
+	ContainerListF    func(options container.ListOptions) ([]container.Summary, error)
 	ContainerStatsF   func(containerID string) (container.StatsResponseReader, error)
-	ContainerInspectF func() (types.ContainerJSON, error)
+	ContainerInspectF func() (container.InspectResponse, error)
 	ServiceListF      func() ([]swarm.Service, error)
 	TaskListF         func() ([]swarm.Task, error)
 	NodeListF         func() ([]swarm.Node, error)
@@ -34,67 +35,67 @@ type MockClient struct {
 	CloseF            func() error
 }
 
-func (c *MockClient) Info(context.Context) (system.Info, error) {
+func (c *mockClient) Info(context.Context) (system.Info, error) {
 	return c.InfoF()
 }
 
-func (c *MockClient) ContainerList(_ context.Context, options container.ListOptions) ([]types.Container, error) {
+func (c *mockClient) ContainerList(_ context.Context, options container.ListOptions) ([]container.Summary, error) {
 	return c.ContainerListF(options)
 }
 
-func (c *MockClient) ContainerStats(_ context.Context, containerID string, _ bool) (container.StatsResponseReader, error) {
+func (c *mockClient) ContainerStats(_ context.Context, containerID string, _ bool) (container.StatsResponseReader, error) {
 	return c.ContainerStatsF(containerID)
 }
 
-func (c *MockClient) ContainerInspect(context.Context, string) (types.ContainerJSON, error) {
+func (c *mockClient) ContainerInspect(context.Context, string) (container.InspectResponse, error) {
 	return c.ContainerInspectF()
 }
 
-func (c *MockClient) ServiceList(context.Context, types.ServiceListOptions) ([]swarm.Service, error) {
+func (c *mockClient) ServiceList(context.Context, swarm.ServiceListOptions) ([]swarm.Service, error) {
 	return c.ServiceListF()
 }
 
-func (c *MockClient) TaskList(context.Context, types.TaskListOptions) ([]swarm.Task, error) {
+func (c *mockClient) TaskList(context.Context, swarm.TaskListOptions) ([]swarm.Task, error) {
 	return c.TaskListF()
 }
 
-func (c *MockClient) NodeList(context.Context, types.NodeListOptions) ([]swarm.Node, error) {
+func (c *mockClient) NodeList(context.Context, swarm.NodeListOptions) ([]swarm.Node, error) {
 	return c.NodeListF()
 }
 
-func (c *MockClient) DiskUsage(context.Context, types.DiskUsageOptions) (types.DiskUsage, error) {
+func (c *mockClient) DiskUsage(context.Context, types.DiskUsageOptions) (types.DiskUsage, error) {
 	return c.DiskUsageF()
 }
 
-func (c *MockClient) ClientVersion() string {
+func (c *mockClient) ClientVersion() string {
 	return c.ClientVersionF()
 }
 
-func (c *MockClient) Close() error {
+func (c *mockClient) Close() error {
 	return c.CloseF()
 }
 
-var baseClient = MockClient{
+var baseClient = mockClient{
 	InfoF: func() (system.Info, error) {
 		return info, nil
 	},
-	ContainerListF: func(container.ListOptions) ([]types.Container, error) {
+	ContainerListF: func(container.ListOptions) ([]container.Summary, error) {
 		return containerList, nil
 	},
 	ContainerStatsF: func(s string) (container.StatsResponseReader, error) {
 		return containerStats(s), nil
 	},
-	ContainerInspectF: func() (types.ContainerJSON, error) {
+	ContainerInspectF: func() (container.InspectResponse, error) {
 		return containerInspect(), nil
 	},
 	ServiceListF: func() ([]swarm.Service, error) {
-		return ServiceList, nil
+		return serviceList, nil
 	},
 	TaskListF: func() ([]swarm.Task, error) {
-		return TaskList, nil
+		return taskList, nil
 	},
 	NodeListF: func() ([]swarm.Node, error) {
-		return NodeList, nil
+		return nodeList, nil
 	},
 	DiskUsageF: func() (types.DiskUsage, error) {
 		return diskUsage, nil
@@ -421,28 +422,28 @@ func TestDocker_WindowsMemoryContainerStats(t *testing.T) {
 
 	d := Docker{
 		Log: testutil.Logger{},
-		newClient: func(string, *tls.Config) (Client, error) {
-			return &MockClient{
+		newClient: func(string, *tls.Config) (dockerClient, error) {
+			return &mockClient{
 				InfoF: func() (system.Info, error) {
 					return info, nil
 				},
-				ContainerListF: func(container.ListOptions) ([]types.Container, error) {
+				ContainerListF: func(container.ListOptions) ([]container.Summary, error) {
 					return containerList, nil
 				},
 				ContainerStatsF: func(string) (container.StatsResponseReader, error) {
 					return containerStatsWindows(), nil
 				},
-				ContainerInspectF: func() (types.ContainerJSON, error) {
+				ContainerInspectF: func() (container.InspectResponse, error) {
 					return containerInspect(), nil
 				},
 				ServiceListF: func() ([]swarm.Service, error) {
-					return ServiceList, nil
+					return serviceList, nil
 				},
 				TaskListF: func() ([]swarm.Task, error) {
-					return TaskList, nil
+					return taskList, nil
 				},
 				NodeListF: func() ([]swarm.Node, error) {
-					return NodeList, nil
+					return nodeList, nil
 				},
 				DiskUsageF: func() (types.DiskUsage, error) {
 					return diskUsage, nil
@@ -456,6 +457,8 @@ func TestDocker_WindowsMemoryContainerStats(t *testing.T) {
 			}, nil
 		},
 	}
+	require.NoError(t, d.Init())
+	require.NoError(t, d.Start(&acc))
 	err := d.Gather(&acc)
 	require.NoError(t, err)
 }
@@ -463,7 +466,7 @@ func TestDocker_WindowsMemoryContainerStats(t *testing.T) {
 func TestContainerLabels(t *testing.T) {
 	var tests = []struct {
 		name      string
-		container types.Container
+		container container.Summary
 		include   []string
 		exclude   []string
 		expected  map[string]string
@@ -484,8 +487,6 @@ func TestContainerLabels(t *testing.T) {
 			container: genContainerLabeled(map[string]string{
 				"a": "x",
 			}),
-			include: []string{},
-			exclude: []string{},
 			expected: map[string]string{
 				"a": "x",
 			},
@@ -497,7 +498,6 @@ func TestContainerLabels(t *testing.T) {
 				"b": "y",
 			}),
 			include: []string{"a"},
-			exclude: []string{},
 			expected: map[string]string{
 				"a": "x",
 			},
@@ -508,7 +508,6 @@ func TestContainerLabels(t *testing.T) {
 				"a": "x",
 				"b": "y",
 			}),
-			include: []string{},
 			exclude: []string{"b"},
 			expected: map[string]string{
 				"a": "x",
@@ -522,7 +521,6 @@ func TestContainerLabels(t *testing.T) {
 				"bb": "z",
 			}),
 			include: []string{"a*"},
-			exclude: []string{},
 			expected: map[string]string{
 				"aa": "x",
 				"ab": "y",
@@ -535,7 +533,6 @@ func TestContainerLabels(t *testing.T) {
 				"ab": "y",
 				"bb": "z",
 			}),
-			include: []string{},
 			exclude: []string{"a*"},
 			expected: map[string]string{
 				"bb": "z",
@@ -559,10 +556,10 @@ func TestContainerLabels(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var acc testutil.Accumulator
 
-			newClientFunc := func(string, *tls.Config) (Client, error) {
+			newClientFunc := func(string, *tls.Config) (dockerClient, error) {
 				client := baseClient
-				client.ContainerListF = func(container.ListOptions) ([]types.Container, error) {
-					return []types.Container{tt.container}, nil
+				client.ContainerListF = func(container.ListOptions) ([]container.Summary, error) {
+					return []container.Summary{tt.container}, nil
 				}
 				return &client, nil
 			}
@@ -572,10 +569,11 @@ func TestContainerLabels(t *testing.T) {
 				newClient:    newClientFunc,
 				LabelInclude: tt.include,
 				LabelExclude: tt.exclude,
-				Total:        true,
 				TotalInclude: []string{"cpu"},
 			}
 
+			require.NoError(t, d.Init())
+			require.NoError(t, d.Start(&acc))
 			err := d.Gather(&acc)
 			require.NoError(t, err)
 
@@ -594,7 +592,7 @@ func TestContainerLabels(t *testing.T) {
 	}
 }
 
-func genContainerLabeled(labels map[string]string) types.Container {
+func genContainerLabeled(labels map[string]string) container.Summary {
 	c := containerList[0]
 	c.Labels = labels
 	return c
@@ -616,51 +614,42 @@ func TestContainerNames(t *testing.T) {
 		},
 		{
 			name:     "Empty filters matches all",
-			include:  []string{},
-			exclude:  []string{},
 			expected: []string{"etcd", "etcd2", "acme", "acme-test", "foo"},
 		},
 		{
 			name:     "Match all containers",
 			include:  []string{"*"},
-			exclude:  []string{},
 			expected: []string{"etcd", "etcd2", "acme", "acme-test", "foo"},
 		},
 		{
 			name:     "Include prefix match",
 			include:  []string{"etc*"},
-			exclude:  []string{},
 			expected: []string{"etcd", "etcd2"},
 		},
 		{
 			name:     "Exact match",
 			include:  []string{"etcd"},
-			exclude:  []string{},
 			expected: []string{"etcd"},
 		},
 		{
 			name:     "Star matches zero length",
 			include:  []string{"etcd2*"},
-			exclude:  []string{},
 			expected: []string{"etcd2"},
 		},
 		{
 			name:     "Exclude matches all",
-			include:  []string{},
 			exclude:  []string{"etc*"},
 			expected: []string{"acme", "acme-test", "foo"},
 		},
 		{
 			name:     "Exclude single",
-			include:  []string{},
 			exclude:  []string{"etcd"},
 			expected: []string{"etcd2", "acme", "acme-test", "foo"},
 		},
 		{
-			name:     "Exclude all",
-			include:  []string{"*"},
-			exclude:  []string{"*"},
-			expected: []string{},
+			name:    "Exclude all",
+			include: []string{"*"},
+			exclude: []string{"*"},
 		},
 		{
 			name:     "Exclude item matching include",
@@ -679,9 +668,9 @@ func TestContainerNames(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var acc testutil.Accumulator
 
-			newClientFunc := func(string, *tls.Config) (Client, error) {
+			newClientFunc := func(string, *tls.Config) (dockerClient, error) {
 				client := baseClient
-				client.ContainerListF = func(container.ListOptions) ([]types.Container, error) {
+				client.ContainerListF = func(container.ListOptions) ([]container.Summary, error) {
 					return containerList, nil
 				}
 				client.ContainerStatsF = func(s string) (container.StatsResponseReader, error) {
@@ -698,6 +687,8 @@ func TestContainerNames(t *testing.T) {
 				ContainerExclude: tt.exclude,
 			}
 
+			require.NoError(t, d.Init())
+			require.NoError(t, d.Start(&acc))
 			err := d.Gather(&acc)
 			require.NoError(t, err)
 
@@ -720,8 +711,8 @@ func TestContainerNames(t *testing.T) {
 	}
 }
 
-func FilterMetrics(metrics []telegraf.Metric, f func(telegraf.Metric) bool) []telegraf.Metric {
-	results := []telegraf.Metric{}
+func filterMetrics(metrics []telegraf.Metric, f func(telegraf.Metric) bool) []telegraf.Metric {
+	results := make([]telegraf.Metric, 0, len(metrics))
 	for _, m := range metrics {
 		if f(m) {
 			results = append(results, m)
@@ -734,7 +725,7 @@ func TestContainerStatus(t *testing.T) {
 	var tests = []struct {
 		name     string
 		now      func() time.Time
-		inspect  types.ContainerJSON
+		inspect  container.InspectResponse
 		expected []telegraf.Metric
 	}{
 		{
@@ -775,7 +766,7 @@ func TestContainerStatus(t *testing.T) {
 			now: func() time.Time {
 				return time.Date(2018, 6, 14, 5, 51, 53, 266176036, time.UTC)
 			},
-			inspect: func() types.ContainerJSON {
+			inspect: func() container.InspectResponse {
 				i := containerInspect()
 				i.ContainerJSONBase.State.FinishedAt = "2018-06-14T05:53:53.266176036Z"
 				return i
@@ -813,7 +804,7 @@ func TestContainerStatus(t *testing.T) {
 			now: func() time.Time {
 				return time.Date(2018, 6, 14, 5, 51, 53, 266176036, time.UTC)
 			},
-			inspect: func() types.ContainerJSON {
+			inspect: func() container.InspectResponse {
 				i := containerInspect()
 				i.ContainerJSONBase.State.StartedAt = ""
 				i.ContainerJSONBase.State.FinishedAt = "2018-06-14T05:53:53.266176036Z"
@@ -850,7 +841,7 @@ func TestContainerStatus(t *testing.T) {
 			now: func() time.Time {
 				return time.Date(2019, 1, 1, 0, 0, 3, 0, time.UTC)
 			},
-			inspect: func() types.ContainerJSON {
+			inspect: func() container.InspectResponse {
 				i := containerInspect()
 				i.ContainerJSONBase.State.StartedAt = "2019-01-01T00:00:02Z"
 				i.ContainerJSONBase.State.FinishedAt = "2019-01-01T00:00:01Z"
@@ -889,12 +880,12 @@ func TestContainerStatus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var (
 				acc           testutil.Accumulator
-				newClientFunc = func(string, *tls.Config) (Client, error) {
+				newClientFunc = func(string, *tls.Config) (dockerClient, error) {
 					client := baseClient
-					client.ContainerListF = func(container.ListOptions) ([]types.Container, error) {
+					client.ContainerListF = func(container.ListOptions) ([]container.Summary, error) {
 						return containerList[:1], nil
 					}
-					client.ContainerInspectF = func() (types.ContainerJSON, error) {
+					client.ContainerInspectF = func() (container.InspectResponse, error) {
 						return tt.inspect, nil
 					}
 
@@ -915,10 +906,12 @@ func TestContainerStatus(t *testing.T) {
 				now = time.Now
 			}()
 
+			require.NoError(t, d.Init())
+			require.NoError(t, d.Start(&acc))
 			err := d.Gather(&acc)
 			require.NoError(t, err)
 
-			actual := FilterMetrics(acc.GetTelegrafMetrics(), func(m telegraf.Metric) bool {
+			actual := filterMetrics(acc.GetTelegrafMetrics(), func(m telegraf.Metric) bool {
 				return m.Name() == "docker_container_status"
 			})
 			testutil.RequireMetricsEqual(t, tt.expected, actual)
@@ -930,14 +923,15 @@ func TestDockerGatherInfo(t *testing.T) {
 	var acc testutil.Accumulator
 	d := Docker{
 		Log:       testutil.Logger{},
-		newClient: func(string, *tls.Config) (Client, error) { return &baseClient, nil },
+		newClient: func(string, *tls.Config) (dockerClient, error) { return &baseClient, nil },
 		TagEnvironment: []string{"ENVVAR1", "ENVVAR2", "ENVVAR3", "ENVVAR5",
 			"ENVVAR6", "ENVVAR7", "ENVVAR8", "ENVVAR9"},
 		PerDeviceInclude: []string{"cpu", "network", "blkio"},
-		Total:            true,
-		TotalInclude:     []string{""},
+		TotalInclude:     []string{"cpu", "blkio", "network"},
 	}
 
+	require.NoError(t, d.Init())
+	require.NoError(t, d.Start(&acc))
 	err := acc.GatherError(d.Gather)
 	require.NoError(t, err)
 
@@ -1083,9 +1077,11 @@ func TestDockerGatherSwarmInfo(t *testing.T) {
 	var acc testutil.Accumulator
 	d := Docker{
 		Log:       testutil.Logger{},
-		newClient: func(string, *tls.Config) (Client, error) { return &baseClient, nil },
+		newClient: func(string, *tls.Config) (dockerClient, error) { return &baseClient, nil },
 	}
 
+	require.NoError(t, d.Init())
+	require.NoError(t, d.Start(&acc))
 	err := acc.GatherError(d.Gather)
 	require.NoError(t, err)
 
@@ -1115,6 +1111,32 @@ func TestDockerGatherSwarmInfo(t *testing.T) {
 			"service_id":   "qolkls9g5iasdiuihcyz9rn3",
 			"service_name": "test2",
 			"service_mode": "global",
+		},
+	)
+
+	acc.AssertContainsTaggedFields(t,
+		"docker_swarm",
+		map[string]interface{}{
+			"tasks_running":     int(0),
+			"max_concurrent":    uint64(2),
+			"total_completions": uint64(2),
+		},
+		map[string]string{
+			"service_id":   "rfmqydhe8cluzl9hayyrhw5ga",
+			"service_name": "test3",
+			"service_mode": "replicated_job",
+		},
+	)
+
+	acc.AssertContainsTaggedFields(t,
+		"docker_swarm",
+		map[string]interface{}{
+			"tasks_running": int(0),
+		},
+		map[string]string{
+			"service_id":   "mp50lo68vqgkory4e26ts8f9d",
+			"service_name": "test4",
+			"service_mode": "global_job",
 		},
 	)
 }
@@ -1174,9 +1196,9 @@ func TestContainerStateFilter(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var acc testutil.Accumulator
 
-			newClientFunc := func(string, *tls.Config) (Client, error) {
+			newClientFunc := func(string, *tls.Config) (dockerClient, error) {
 				client := baseClient
-				client.ContainerListF = func(options container.ListOptions) ([]types.Container, error) {
+				client.ContainerListF = func(options container.ListOptions) ([]container.Summary, error) {
 					for k, v := range tt.expected {
 						actual := options.Filters.Get(k)
 						sort.Strings(actual)
@@ -1196,6 +1218,8 @@ func TestContainerStateFilter(t *testing.T) {
 				ContainerStateExclude: tt.exclude,
 			}
 
+			require.NoError(t, d.Init())
+			require.NoError(t, d.Start(&acc))
 			err := d.Gather(&acc)
 			require.NoError(t, err)
 		})
@@ -1205,16 +1229,16 @@ func TestContainerStateFilter(t *testing.T) {
 func TestContainerName(t *testing.T) {
 	tests := []struct {
 		name       string
-		clientFunc func(host string, tlsConfig *tls.Config) (Client, error)
+		clientFunc func(host string, tlsConfig *tls.Config) (dockerClient, error)
 		expected   string
 	}{
 		{
 			name: "container stats name is preferred",
-			clientFunc: func(string, *tls.Config) (Client, error) {
+			clientFunc: func(string, *tls.Config) (dockerClient, error) {
 				client := baseClient
-				client.ContainerListF = func(container.ListOptions) ([]types.Container, error) {
-					var containers []types.Container
-					containers = append(containers, types.Container{
+				client.ContainerListF = func(container.ListOptions) ([]container.Summary, error) {
+					var containers []container.Summary
+					containers = append(containers, container.Summary{
 						Names: []string{"/logspout/foo"},
 					})
 					return containers, nil
@@ -1230,11 +1254,11 @@ func TestContainerName(t *testing.T) {
 		},
 		{
 			name: "container stats without name uses container list name",
-			clientFunc: func(string, *tls.Config) (Client, error) {
+			clientFunc: func(string, *tls.Config) (dockerClient, error) {
 				client := baseClient
-				client.ContainerListF = func(container.ListOptions) ([]types.Container, error) {
-					var containers []types.Container
-					containers = append(containers, types.Container{
+				client.ContainerListF = func(container.ListOptions) ([]container.Summary, error) {
+					var containers []container.Summary
+					containers = append(containers, container.Summary{
 						Names: []string{"/logspout"},
 					})
 					return containers, nil
@@ -1256,6 +1280,8 @@ func TestContainerName(t *testing.T) {
 				newClient: tt.clientFunc,
 			}
 			var acc testutil.Accumulator
+			require.NoError(t, d.Init())
+			require.NoError(t, d.Start(&acc))
 			err := d.Gather(&acc)
 			require.NoError(t, err)
 
@@ -1406,7 +1432,6 @@ func Test_parseContainerStatsPerDeviceAndTotal(t *testing.T) {
 			args: args{
 				stat:             stats,
 				perDeviceInclude: containerMetricClasses,
-				totalInclude:     []string{},
 			},
 			expected: []telegraf.Metric{
 				metricCPU0, metricCPU1,
@@ -1417,20 +1442,16 @@ func Test_parseContainerStatsPerDeviceAndTotal(t *testing.T) {
 		{
 			name: "Total metrics enabled",
 			args: args{
-				stat:             stats,
-				perDeviceInclude: []string{},
-				totalInclude:     containerMetricClasses,
+				stat:         stats,
+				totalInclude: containerMetricClasses,
 			},
 			expected: []telegraf.Metric{metricCPUTotal, metricNetworkTotal, metricBlkioTotal},
 		},
 		{
 			name: "Per device and total metrics disabled",
 			args: args{
-				stat:             stats,
-				perDeviceInclude: []string{},
-				totalInclude:     []string{},
+				stat: stats,
 			},
-			expected: []telegraf.Metric{},
 		},
 	}
 
@@ -1444,7 +1465,7 @@ func Test_parseContainerStatsPerDeviceAndTotal(t *testing.T) {
 			}
 			d.parseContainerStats(tt.args.stat, &acc, tt.args.tags, tt.args.id, tt.args.daemonOSType)
 
-			actual := FilterMetrics(acc.GetTelegrafMetrics(), func(m telegraf.Metric) bool {
+			actual := filterMetrics(acc.GetTelegrafMetrics(), func(m telegraf.Metric) bool {
 				return choice.Contains(m.Name(),
 					[]string{"docker_container_cpu", "docker_container_net", "docker_container_blkio"})
 			})
@@ -1455,9 +1476,7 @@ func Test_parseContainerStatsPerDeviceAndTotal(t *testing.T) {
 
 func TestDocker_Init(t *testing.T) {
 	type fields struct {
-		PerDevice        bool
 		PerDeviceInclude []string
-		Total            bool
 		TotalInclude     []string
 	}
 	tests := []struct {
@@ -1468,61 +1487,36 @@ func TestDocker_Init(t *testing.T) {
 		wantTotalInclude     []string
 	}{
 		{
-			"Unsupported perdevice_include setting",
-			fields{
-				PerDevice:        false,
+			name: "Unsupported perdevice_include setting",
+			fields: fields{
 				PerDeviceInclude: []string{"nonExistentClass"},
-				Total:            false,
 				TotalInclude:     []string{"cpu"},
 			},
-			true,
-			[]string{},
-			[]string{},
+			wantErr: true,
 		},
 		{
-			"Unsupported total_include setting",
-			fields{
-				PerDevice:        false,
+			name: "Unsupported total_include setting",
+			fields: fields{
 				PerDeviceInclude: []string{"cpu"},
-				Total:            false,
 				TotalInclude:     []string{"nonExistentClass"},
 			},
-			true,
-			[]string{},
-			[]string{},
+			wantErr: true,
 		},
 		{
-			"PerDevice true adds network and blkio",
-			fields{
-				PerDevice:        true,
-				PerDeviceInclude: []string{"cpu"},
-				Total:            true,
-				TotalInclude:     []string{"cpu"},
+			name: "Valid perdevice_include and total_include",
+			fields: fields{
+				PerDeviceInclude: []string{"cpu", "network"},
+				TotalInclude:     []string{"cpu", "blkio"},
 			},
-			false,
-			[]string{"cpu", "network", "blkio"},
-			[]string{"cpu"},
-		},
-		{
-			"Total false removes network and blkio",
-			fields{
-				PerDevice:        false,
-				PerDeviceInclude: []string{"cpu"},
-				Total:            false,
-				TotalInclude:     []string{"cpu", "network", "blkio"},
-			},
-			false,
-			[]string{"cpu"},
-			[]string{"cpu"},
+			wantPerDeviceInclude: []string{"cpu", "network"},
+			wantTotalInclude:     []string{"cpu", "blkio"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			d := &Docker{
 				Log:              testutil.Logger{},
-				PerDevice:        tt.fields.PerDevice,
 				PerDeviceInclude: tt.fields.PerDeviceInclude,
-				Total:            tt.fields.Total,
 				TotalInclude:     tt.fields.TotalInclude,
 			}
 			err := d.Init()
@@ -1547,13 +1541,15 @@ func TestDockerGatherDiskUsage(t *testing.T) {
 	var acc testutil.Accumulator
 	d := Docker{
 		Log:       testutil.Logger{},
-		newClient: func(string, *tls.Config) (Client, error) { return &baseClient, nil },
+		newClient: func(string, *tls.Config) (dockerClient, error) { return &baseClient, nil },
 	}
+
+	require.NoError(t, d.Init())
+	require.NoError(t, d.Start(&acc))
 
 	require.NoError(t, acc.GatherError(d.Gather))
 
-	duOpts := types.DiskUsageOptions{Types: []types.DiskUsageObject{}}
-	d.gatherDiskUsage(&acc, duOpts)
+	d.gatherDiskUsage(&acc, types.DiskUsageOptions{})
 
 	acc.AssertContainsTaggedFields(t,
 		"docker_disk_usage",
@@ -1619,4 +1615,162 @@ func TestDockerGatherDiskUsage(t *testing.T) {
 			"server_version": "17.09.0-ce",
 		},
 	)
+}
+
+func TestPodmanDetection(t *testing.T) {
+	tests := []struct {
+		name          string
+		serverVersion string
+		engineName    string
+		endpoint      string
+		initBinary    string
+		expectPodman  bool
+	}{
+		{
+			name:          "Docker engine",
+			serverVersion: "28.3.2",
+			engineName:    "docker-desktop",
+			endpoint:      "unix:///var/run/docker.sock",
+			initBinary:    "docker-init",
+			expectPodman:  false,
+		},
+		{
+			name:          "Real Podman with version number",
+			serverVersion: "5.6.1",
+			engineName:    "localhost.localdomain",
+			endpoint:      "unix:///run/podman/podman.sock",
+			initBinary:    "crun",
+			expectPodman:  true,
+		},
+		{
+			name:          "Podman with version string containing podman",
+			serverVersion: "4.9.4-podman",
+			engineName:    "localhost",
+			endpoint:      "unix:///run/podman/podman.sock",
+			expectPodman:  true,
+		},
+		{
+			name:          "Podman with podman in name",
+			serverVersion: "4.9.4",
+			engineName:    "podman-machine",
+			endpoint:      "unix:///var/run/docker.sock",
+			expectPodman:  true,
+		},
+		{
+			name:          "Podman detected by endpoint",
+			serverVersion: "5.2.0",
+			engineName:    "localhost",
+			endpoint:      "unix:///run/podman/podman.sock",
+			expectPodman:  true,
+		},
+		{
+			name:          "Podman with crun runtime",
+			serverVersion: "5.0.1",
+			engineName:    "myhost.local",
+			endpoint:      "unix:///var/run/container.sock",
+			initBinary:    "crun",
+			expectPodman:  true,
+		},
+		{
+			name:          "Docker with crun (should not detect as Podman)",
+			serverVersion: "20.10.7",
+			engineName:    "docker-host",
+			endpoint:      "unix:///var/run/docker.sock",
+			initBinary:    "crun",
+			expectPodman:  false,
+		},
+		{
+			name:          "Edge case - simple version with generic name",
+			serverVersion: "4.8.2",
+			engineName:    "host",
+			endpoint:      "unix:///var/run/container.sock",
+			expectPodman:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var acc testutil.Accumulator
+			d := Docker{
+				Endpoint: tt.endpoint,
+				newClient: func(string, *tls.Config) (dockerClient, error) {
+					return &mockClient{
+						InfoF: func() (system.Info, error) {
+							return system.Info{
+								Name:          tt.engineName,
+								ServerVersion: tt.serverVersion,
+								InitBinary:    tt.initBinary,
+							}, nil
+						},
+						ContainerListF: func(container.ListOptions) ([]container.Summary, error) {
+							return nil, nil
+						},
+						ServiceListF: func() ([]swarm.Service, error) {
+							return nil, nil
+						},
+						ClientVersionF: func() string {
+							return "1.24.0"
+						},
+						CloseF: func() error {
+							return nil
+						},
+					}, nil
+				},
+				Log: testutil.Logger{},
+			}
+
+			require.NoError(t, d.Init())
+			require.NoError(t, d.Start(&acc))
+			require.Equal(t, tt.expectPodman, d.isPodman, "Podman detection mismatch")
+		})
+	}
+}
+
+func TestPodmanStatsCache(t *testing.T) {
+	// Create a mock Docker plugin configured as Podman
+	d := &Docker{
+		isPodman:       true,
+		PodmanCacheTTL: config.Duration(60 * time.Second),
+		Log:            testutil.Logger{},
+		statsCache:     make(map[string]*cachedContainerStats),
+	}
+
+	// Create test stats
+	testID := "test-container-123"
+	stats1 := &container.StatsResponse{
+		CPUStats: container.CPUStats{
+			CPUUsage: container.CPUUsage{
+				TotalUsage: 1000,
+			},
+			SystemUsage: 2000,
+		},
+	}
+
+	stats2 := &container.StatsResponse{
+		CPUStats: container.CPUStats{
+			CPUUsage: container.CPUUsage{
+				TotalUsage: 2000,
+			},
+			SystemUsage: 4000,
+		},
+		PreCPUStats: container.CPUStats{}, // Will be filled by fixPodmanCPUStats
+	}
+
+	// First call should cache the stats
+	d.fixPodmanCPUStats(testID, stats1)
+	require.Contains(t, d.statsCache, testID)
+	require.Equal(t, stats1, d.statsCache[testID].stats)
+
+	// Second call should use cached stats as PreCPUStats
+	d.fixPodmanCPUStats(testID, stats2)
+	require.Equal(t, stats1.CPUStats, stats2.PreCPUStats)
+
+	// Test cache cleanup
+	d.statsCache["old-container"] = &cachedContainerStats{
+		stats:     stats1,
+		timestamp: time.Now().Add(-3 * time.Hour),
+	}
+	d.cleanupStaleCache()
+	require.NotContains(t, d.statsCache, "old-container")
+	require.Contains(t, d.statsCache, testID)
 }

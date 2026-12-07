@@ -14,8 +14,8 @@ import (
 var sampleConfig string
 
 type BasicStats struct {
-	Stats []string `toml:"stats"`
-	Log   telegraf.Logger
+	Stats []string        `toml:"stats"`
+	Log   telegraf.Logger `toml:"-"`
 
 	cache       map[uint64]aggregate
 	statsConfig *configuredStats
@@ -36,12 +36,7 @@ type configuredStats struct {
 	percentChange   bool
 	interval        bool
 	last            bool
-}
-
-func NewBasicStats() *BasicStats {
-	return &BasicStats{
-		cache: make(map[uint64]aggregate),
-	}
+	first           bool
 }
 
 type aggregate struct {
@@ -60,6 +55,7 @@ type basicstats struct {
 	rate     float64
 	interval time.Duration
 	last     float64
+	first    float64
 	M2       float64   // intermediate value for variance/stdev
 	PREVIOUS float64   // intermediate value for diff
 	TIME     time.Time // intermediate value for rate
@@ -67,6 +63,12 @@ type basicstats struct {
 
 func (*BasicStats) SampleConfig() string {
 	return sampleConfig
+}
+
+func (b *BasicStats) Init() error {
+	b.initConfiguredStats()
+
+	return nil
 }
 
 func (b *BasicStats) Add(in telegraf.Metric) {
@@ -89,6 +91,7 @@ func (b *BasicStats) Add(in telegraf.Metric) {
 					diff:     0.0,
 					rate:     0.0,
 					last:     fv,
+					first:    fv,
 					M2:       0.0,
 					PREVIOUS: fv,
 					TIME:     in.Time(),
@@ -111,6 +114,7 @@ func (b *BasicStats) Add(in telegraf.Metric) {
 						rate:     0.0,
 						interval: 0,
 						last:     fv,
+						first:    fv,
 						M2:       0.0,
 						PREVIOUS: fv,
 						TIME:     in.Time(),
@@ -161,7 +165,7 @@ func (b *BasicStats) Add(in telegraf.Metric) {
 
 func (b *BasicStats) Push(acc telegraf.Accumulator) {
 	for _, aggregate := range b.cache {
-		fields := map[string]interface{}{}
+		fields := make(map[string]interface{})
 		for k, v := range aggregate.fields {
 			if b.statsConfig.count {
 				fields[k+"_count"] = v.count
@@ -180,6 +184,9 @@ func (b *BasicStats) Push(acc telegraf.Accumulator) {
 			}
 			if b.statsConfig.last {
 				fields[k+"_last"] = v.last
+			}
+			if b.statsConfig.first {
+				fields[k+"_first"] = v.first
 			}
 
 			// v.count always >=1
@@ -220,6 +227,10 @@ func (b *BasicStats) Push(acc telegraf.Accumulator) {
 	}
 }
 
+func (b *BasicStats) Reset() {
+	b.cache = make(map[uint64]aggregate)
+}
+
 // member function for logging.
 func (b *BasicStats) parseStats() *configuredStats {
 	parsed := &configuredStats{}
@@ -254,6 +265,8 @@ func (b *BasicStats) parseStats() *configuredStats {
 			parsed.interval = true
 		case "last":
 			parsed.last = true
+		case "first":
+			parsed.first = true
 		default:
 			b.Log.Warnf("Unrecognized basic stat %q, ignoring", name)
 		}
@@ -279,14 +292,11 @@ func (b *BasicStats) initConfiguredStats() {
 			percentChange:   false,
 			interval:        false,
 			last:            false,
+			first:           false,
 		}
 	} else {
 		b.statsConfig = b.parseStats()
 	}
-}
-
-func (b *BasicStats) Reset() {
-	b.cache = make(map[uint64]aggregate)
 }
 
 func convert(in interface{}) (float64, bool) {
@@ -302,14 +312,14 @@ func convert(in interface{}) (float64, bool) {
 	}
 }
 
-func (b *BasicStats) Init() error {
-	b.initConfiguredStats()
-
-	return nil
+func newBasicStats() *BasicStats {
+	return &BasicStats{
+		cache: make(map[uint64]aggregate),
+	}
 }
 
 func init() {
 	aggregators.Add("basicstats", func() telegraf.Aggregator {
-		return NewBasicStats()
+		return newBasicStats()
 	})
 }

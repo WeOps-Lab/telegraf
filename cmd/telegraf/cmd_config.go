@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/fatih/color"
 	"github.com/urfave/cli/v2"
 
 	"github.com/influxdata/telegraf/agent"
@@ -85,6 +86,16 @@ func getConfigCommands(configHandlingFlags []cli.Flag, outputBuffer io.Writer) [
 						}
 
 						ag := agent.NewAgent(c)
+
+						// Set the default for processor skipping
+						if c.Agent.SkipProcessorsAfterAggregators == nil {
+							msg := `The default value of 'skip_processors_after_aggregators' will change to 'true' with Telegraf v1.40.0! `
+							msg += `If you need the current default behavior, please explicitly set the option to 'false'!`
+							log.Print("W! [agent] ", color.YellowString(msg))
+							skipProcessorsAfterAggregators := false
+							c.Agent.SkipProcessorsAfterAggregators = &skipProcessorsAfterAggregators
+						}
+
 						return ag.InitPlugins()
 					},
 				},
@@ -132,12 +143,12 @@ To migrate the file 'mysettings.conf' use
 
 > telegraf config migrate --config mysettings.conf
 `,
-					Flags: []cli.Flag{
+					Flags: append(configHandlingFlags,
 						&cli.BoolFlag{
 							Name:  "force",
 							Usage: "forces overwriting of an existing migration file",
 						},
-					},
+					),
 					Action: func(cCtx *cli.Context) error {
 						// Setup logging
 						logConfig := &logger.Config{Debug: cCtx.Bool("debug")}
@@ -148,10 +159,16 @@ To migrate the file 'mysettings.conf' use
 						// Check if we have migrations at all. There might be
 						// none if you run a custom build without migrations
 						// enabled.
-						if len(migrations.PluginMigrations) == 0 {
+						migrationsGeneral := len(migrations.GeneralMigrations) + len(migrations.GlobalMigrations)
+						migrationsPlugins := len(migrations.PluginMigrations)
+						migrationsOptions := len(migrations.PluginOptionMigrations)
+						if migrationsGeneral+migrationsPlugins+migrationsOptions == 0 {
 							return errors.New("no migrations available")
 						}
-						log.Printf("%d plugin migration(s) available", len(migrations.PluginMigrations))
+						log.Printf(
+							"%d general, %d plugin and %d plugin-option migrations available",
+							migrationsGeneral, migrationsPlugins, migrationsOptions,
+						)
 
 						// Collect the given configuration files
 						configFiles := cCtx.StringSlice("config")

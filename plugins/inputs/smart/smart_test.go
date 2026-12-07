@@ -2,7 +2,10 @@ package smart
 
 import (
 	"errors"
+	"flag"
 	"fmt"
+	"os"
+	"os/exec"
 	"sync"
 	"testing"
 	"time"
@@ -53,7 +56,7 @@ func TestGatherAttributes(t *testing.T) {
 			err := s.Gather(&acc)
 
 			require.NoError(t, err)
-			require.Equal(t, 68, acc.NFields(), "Wrong number of fields gathered")
+			require.Equal(t, 70, acc.NFields(), "Wrong number of fields gathered")
 
 			for _, test := range testsAda0Attributes {
 				acc.AssertContainsTaggedFields(t, "smart_attribute", test.fields, test.tags)
@@ -140,7 +143,7 @@ func TestGatherInParallelMode(t *testing.T) {
 		require.NoError(t, err)
 
 		result := acc.GetTelegrafMetrics()
-		testutil.RequireMetricsEqual(t, []telegraf.Metric{}, result)
+		require.Empty(t, result)
 	})
 }
 
@@ -172,7 +175,7 @@ func TestGatherNoAttributes(t *testing.T) {
 		err := s.Gather(&acc)
 
 		require.NoError(t, err)
-		require.Equal(t, 11, acc.NFields(), "Wrong number of fields gathered")
+		require.Equal(t, 13, acc.NFields(), "Wrong number of fields gathered")
 		acc.AssertDoesNotContainMeasurement(t, "smart_attribute")
 
 		for _, test := range testsAda0Device {
@@ -186,7 +189,7 @@ func TestGatherNoAttributes(t *testing.T) {
 
 func TestExcludedDev(t *testing.T) {
 	require.True(t, excludedDev([]string{"/dev/pass6"}, "/dev/pass6 -d atacam"), "Should be excluded.")
-	require.False(t, excludedDev([]string{}, "/dev/pass6 -d atacam"), "Shouldn't be excluded.")
+	require.False(t, excludedDev(make([]string, 0), "/dev/pass6 -d atacam"), "Shouldn't be excluded.")
 	require.False(t, excludedDev([]string{"/dev/pass6"}, "/dev/pass1 -d atacam"), "Shouldn't be excluded.")
 }
 
@@ -213,7 +216,7 @@ func TestGatherSATAInfo(t *testing.T) {
 	wg.Add(1)
 
 	sampleSmart.gatherDisk(acc, "", wg)
-	require.Equal(t, 106, acc.NFields(), "Wrong number of fields gathered")
+	require.Equal(t, 108, acc.NFields(), "Wrong number of fields gathered")
 	require.Equal(t, uint64(20), acc.NMetrics(), "Wrong number of metrics gathered")
 }
 
@@ -229,7 +232,7 @@ func TestGatherSATAInfo65(t *testing.T) {
 
 	wg.Add(1)
 	sampleSmart.gatherDisk(acc, "", wg)
-	require.Equal(t, 96, acc.NFields(), "Wrong number of fields gathered")
+	require.Equal(t, 98, acc.NFields(), "Wrong number of fields gathered")
 	require.Equal(t, uint64(18), acc.NMetrics(), "Wrong number of metrics gathered")
 }
 
@@ -294,7 +297,7 @@ func TestGatherSSD(t *testing.T) {
 
 	wg.Add(1)
 	sampleSmart.gatherDisk(acc, "", wg)
-	require.Equal(t, 110, acc.NFields(), "Wrong number of fields gathered")
+	require.Equal(t, 112, acc.NFields(), "Wrong number of fields gathered")
 	require.Equal(t, uint64(26), acc.NMetrics(), "Wrong number of metrics gathered")
 }
 
@@ -310,7 +313,7 @@ func TestGatherSSDRaid(t *testing.T) {
 
 	wg.Add(1)
 	sampleSmart.gatherDisk(acc, "", wg)
-	require.Equal(t, 77, acc.NFields(), "Wrong number of fields gathered")
+	require.Equal(t, 79, acc.NFields(), "Wrong number of fields gathered")
 	require.Equal(t, uint64(15), acc.NMetrics(), "Wrong number of metrics gathered")
 }
 
@@ -458,6 +461,68 @@ func Test_difference(t *testing.T) {
 	expected := []string{"/dev/nvme2"}
 	result := difference(devices, secondDevices)
 	require.Equal(t, expected, result)
+}
+
+// mockExitError creates an exec.ExitError with the given exit status.
+// This uses the test binary itself to generate a real ExitError, avoiding platform-specific
+// shell commands.
+func mockExitError(exitStatus int) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("failed to get executable: %w", err)
+	}
+
+	cmd := exec.Command(exe, "-test.run=^$", fmt.Sprintf("-exit-status=%d", exitStatus))
+	cmd.Env = []string{"GO_WANT_HELPER_PROCESS=1"}
+	return cmd.Run()
+}
+
+func TestExitStatusForActiveVsStandbyDrives(t *testing.T) {
+	s := newSmart()
+	s.Attributes = true
+	s.PathSmartctl = "smartctl"
+	s.Nocheck = "standby"
+
+	runCmd = func(_ config.Duration, _ bool, _ string, args ...string) ([]byte, error) {
+		deviceArg := args[len(args)-1]
+
+		if deviceArg == "/dev/sdb" {
+			// Active drive - smartctl exits with 2 but drive shows as ACTIVE
+			return []byte(`Device Model: ST18000NT001-3NF101
+Power mode is: ACTIVE or IDLE
+SMART overall-health self-assessment test result: PASSED`), mockExitError(2)
+		} else if deviceArg == "/dev/sdc" {
+			// Standby drive - smartctl exits with 2 and drive shows as STANDBY
+			return []byte(mockStandbyData), mockExitError(2)
+		}
+		return nil, errors.New("unexpected device")
+	}
+
+	t.Run("Exit status should reflect drive state not command exit code", func(t *testing.T) {
+		s.Devices = []string{"/dev/sdb", "/dev/sdc"}
+		var acc testutil.Accumulator
+
+		err := s.Gather(&acc)
+		require.NoError(t, err)
+
+		deviceMetrics := acc.GetTelegrafMetrics()
+
+		for _, metric := range deviceMetrics {
+			if metric.Name() == "smart_device" {
+				device, _ := metric.GetTag("device")
+				exitStatus, ok := metric.GetField("exit_status")
+				require.True(t, ok, "exit_status field should exist")
+
+				if device == "sdb" {
+					// Active drive should have exit_status=0 regardless of command exit code
+					require.Equal(t, int64(0), exitStatus, "Active drive should have exit_status=0")
+				} else if device == "sdc" {
+					// Standby drive should have exit_status=2
+					require.Equal(t, int64(2), exitStatus, "Standby drive should have exit_status=2")
+				}
+			}
+		}
+	})
 }
 
 func Test_integerOverflow(t *testing.T) {
@@ -1492,6 +1557,8 @@ var (
 				"wear_leveling_count":       int64(185),
 				"pending_sector_count":      int64(0),
 				"reallocated_sectors_count": int64(0),
+				"power_cycle_count":         int64(14879),
+				"power_on_hours":            int64(2988),
 			},
 			map[string]string{
 				"device":    "ada0",
@@ -2619,4 +2686,27 @@ msdbd   : 0
 ps    0 : mp:25.00W operational enlat:0 exlat:0 rrt:0 rrl:0
           rwt:0 rwl:0 idle_power:- active_power:-
 `
+	// Mock data for standby drive
+	mockStandbyData = `smartctl 7.4 2023-08-01 r5530 [x86_64-linux-6.12.24-Unraid] (local build)
+Copyright (C) 2002-23, Bruce Allen, Christian Franke, www.smartmontools.org
+
+Device is in STANDBY mode, exit(2)
+`
 )
+
+// TestMain handles the test helper process for mockExitError.
+// This allows us to generate proper exec.ExitError instances with specific exit codes
+// using the test binary itself, which works cross-platform (unlike shell-specific commands).
+func TestMain(m *testing.M) {
+	var exitStatusFlag int
+	flag.IntVar(&exitStatusFlag, "exit-status", 0, "exit status for test helper")
+	flag.Parse()
+
+	// If this is being run as a helper process, exit with the requested status
+	if os.Getenv("GO_WANT_HELPER_PROCESS") == "1" {
+		os.Exit(exitStatusFlag)
+	}
+
+	// Otherwise, run the tests normally
+	os.Exit(m.Run())
+}

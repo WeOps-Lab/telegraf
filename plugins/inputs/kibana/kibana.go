@@ -24,6 +24,17 @@ var sampleConfig string
 
 const statusPath = "/api/status"
 
+type Kibana struct {
+	Servers  []string `toml:"servers"`
+	Username string   `toml:"username"`
+	Password string   `toml:"password"`
+
+	Log telegraf.Logger `toml:"-"`
+
+	client *http.Client
+	common_http.HTTPClientConfig
+}
+
 type kibanaStatus struct {
 	Name    string  `json:"name"`
 	Version version `json:"version"`
@@ -44,7 +55,10 @@ type status struct {
 }
 
 type overallStatus struct {
+	// Legacy field for Kibana < 8.x
 	State string `json:"state"`
+	// New field for Kibana 8.x+
+	Level string `json:"level"`
 }
 
 type metrics struct {
@@ -86,44 +100,11 @@ type heap struct {
 	SizeLimit    int64 `json:"size_limit"`
 }
 
-type Kibana struct {
-	Local    bool
-	Servers  []string
-	Username string
-	Password string
-
-	Log telegraf.Logger `toml:"-"`
-
-	client *http.Client
-	common_http.HTTPClientConfig
-}
-
-func NewKibana() *Kibana {
-	return &Kibana{
-		HTTPClientConfig: common_http.HTTPClientConfig{
-			Timeout: config.Duration(5 * time.Second),
-		},
-	}
-}
-
-// perform status mapping
-func mapHealthStatusToCode(s string) int {
-	switch strings.ToLower(s) {
-	case "green":
-		return 1
-	case "yellow":
-		return 2
-	case "red":
-		return 3
-	}
-	return 0
-}
-
 func (*Kibana) SampleConfig() string {
 	return sampleConfig
 }
 
-func (k *Kibana) Start(_ telegraf.Accumulator) error {
+func (*Kibana) Start(telegraf.Accumulator) error {
 	return nil
 }
 
@@ -180,9 +161,11 @@ func (k *Kibana) gatherKibanaStatus(baseURL string, acc telegraf.Accumulator) er
 	tags["name"] = kibanaStatus.Name
 	tags["source"] = host
 	tags["version"] = kibanaStatus.Version.Number
-	tags["status"] = kibanaStatus.Status.Overall.State
+	// Get status value - check both new (8.x+) and legacy (7.x and earlier) formats
+	statusValue := getStatusValue(kibanaStatus.Status.Overall)
+	tags["status"] = statusValue
 
-	fields["status_code"] = mapHealthStatusToCode(kibanaStatus.Status.Overall.State)
+	fields["status_code"] = mapHealthStatusToCode(statusValue)
 	fields["concurrent_connections"] = kibanaStatus.Metrics.ConcurrentConnections
 	fields["response_time_avg_ms"] = kibanaStatus.Metrics.ResponseTimes.AvgInMillis
 	fields["response_time_max_ms"] = kibanaStatus.Metrics.ResponseTimes.MaxInMillis
@@ -218,6 +201,33 @@ func (k *Kibana) gatherKibanaStatus(baseURL string, acc telegraf.Accumulator) er
 	return nil
 }
 
+// getStatusValue returns the status value, supporting both Kibana 8.x+ (level) and legacy (state) formats
+func getStatusValue(overall overallStatus) string {
+	// Kibana 8.x+ uses "level" field
+	if overall.Level != "" {
+		return mapKibana8xStatus(overall.Level)
+	}
+	// Legacy Kibana uses "state" field
+	if overall.State != "" {
+		return overall.State
+	}
+	return "unknown"
+}
+
+// mapKibana8xStatus maps Kibana 8.x status levels to legacy status values for backward compatibility
+func mapKibana8xStatus(level string) string {
+	switch strings.ToLower(level) {
+	case "available":
+		return "green"
+	case "degraded":
+		return "yellow"
+	case "unavailable", "critical":
+		return "red"
+	default:
+		return "unknown"
+	}
+}
+
 func (k *Kibana) gatherJSONData(url string, v interface{}) (host string, err error) {
 	request, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -248,8 +258,29 @@ func (k *Kibana) gatherJSONData(url string, v interface{}) (host string, err err
 	return request.Host, nil
 }
 
+// perform status mapping
+func mapHealthStatusToCode(s string) int {
+	switch strings.ToLower(s) {
+	case "green":
+		return 1
+	case "yellow":
+		return 2
+	case "red":
+		return 3
+	}
+	return 0
+}
+
+func newKibana() *Kibana {
+	return &Kibana{
+		HTTPClientConfig: common_http.HTTPClientConfig{
+			Timeout: config.Duration(5 * time.Second),
+		},
+	}
+}
+
 func init() {
 	inputs.Add("kibana", func() telegraf.Input {
-		return NewKibana()
+		return newKibana()
 	})
 }

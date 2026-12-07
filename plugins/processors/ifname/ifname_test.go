@@ -31,7 +31,7 @@ func TestTableIntegration(t *testing.T) {
 	d := IfName{}
 	err := d.Init()
 	require.NoError(t, err)
-	tab, err := d.makeTable("1.3.6.1.2.1.2.2.1.2")
+	tab, err := makeTable("1.3.6.1.2.1.2.2.1.2")
 	require.NoError(t, err)
 
 	gs, err := snmp.NewWrapper(*snmp.DefaultClientConfig())
@@ -43,7 +43,7 @@ func TestTableIntegration(t *testing.T) {
 	require.NoError(t, err)
 
 	// Could use ifIndex but oid index is always the same
-	m, err := d.buildMap(gs, tab)
+	m, err := buildMap(gs, tab)
 	require.NoError(t, err)
 	require.NotEmpty(t, m)
 }
@@ -200,7 +200,7 @@ func TestTracking(t *testing.T) {
 		MaxParallelLookups: 100,
 	}
 	require.NoError(t, plugin.Init())
-	plugin.cache.Put("127.0.0.1", nameMap{1: "lo"})
+	plugin.cache.put("127.0.0.1", nameMap{1: "lo"})
 
 	var acc testutil.Accumulator
 	require.NoError(t, plugin.Start(&acc))

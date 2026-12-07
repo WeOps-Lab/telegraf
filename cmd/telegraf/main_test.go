@@ -53,11 +53,11 @@ func (m *MockTelegraf) Init(_ <-chan error, _ Filters, g GlobalFlags, w WindowFl
 	m.WindowFlags = w
 }
 
-func (m *MockTelegraf) Run() error {
+func (*MockTelegraf) Run() error {
 	return nil
 }
 
-func (m *MockTelegraf) ListSecretStores() ([]string, error) {
+func (*MockTelegraf) ListSecretStores() ([]string, error) {
 	ids := make([]string, 0, len(secrets))
 	for k := range secrets {
 		ids = append(ids, k)
@@ -65,7 +65,7 @@ func (m *MockTelegraf) ListSecretStores() ([]string, error) {
 	return ids, nil
 }
 
-func (m *MockTelegraf) GetSecretStore(id string) (telegraf.SecretStore, error) {
+func (*MockTelegraf) GetSecretStore(id string) (telegraf.SecretStore, error) {
 	v, found := secrets[id]
 	if !found {
 		return nil, errors.New("unknown secret store")
@@ -78,11 +78,11 @@ type MockSecretStore struct {
 	Secrets map[string][]byte
 }
 
-func (s *MockSecretStore) Init() error {
+func (*MockSecretStore) Init() error {
 	return nil
 }
 
-func (s *MockSecretStore) SampleConfig() string {
+func (*MockSecretStore) SampleConfig() string {
 	return "I'm just a dummy"
 }
 
@@ -149,7 +149,7 @@ func (m *MockServer) Start(_ string) {
 	m.Address = "localhost:6060"
 }
 
-func (m *MockServer) ErrChan() <-chan error {
+func (*MockServer) ErrChan() <-chan error {
 	return nil
 }
 
@@ -435,10 +435,10 @@ func TestCommandVersion(t *testing.T) {
 		ExpectedOutput string
 	}{
 		{
-			Version:        "0.5.0",
+			Version:        "0.6.0",
 			Branch:         "bklite",
 			Commit:         "abcdef",
-			ExpectedOutput: "0.5.0\n",
+			ExpectedOutput: "0.6.0\n",
 		},
 		{
 			ExpectedOutput: "unknown\n",
@@ -472,10 +472,10 @@ func TestFlagVersion(t *testing.T) {
 		ExpectedOutput string
 	}{
 		{
-			Version:        "0.5.0",
+			Version:        "0.6.0",
 			Branch:         "bklite",
 			Commit:         "abcdef",
-			ExpectedOutput: "0.5.0\n",
+			ExpectedOutput: "0.6.0\n",
 		},
 		{
 			ExpectedOutput: "unknown\n",
@@ -503,14 +503,20 @@ func TestFlagVersion(t *testing.T) {
 func TestFlagUpstreamVersion(t *testing.T) {
 	orig := internal.Upstream
 	t.Cleanup(func() { internal.Upstream = orig })
-	internal.Upstream = "1.32.1"
-	internal.Version = "0.5.0"
+	internal.Upstream = "1.36.4"
+	internal.Version = "0.6.0"
 
 	buf := new(bytes.Buffer)
-	args := append(os.Args[0:1], "--upstream-version")
+	args := []string{os.Args[0], "--upstream-version"}
 	err := runApp(args, buf, NewMockServer(), NewMockConfig(buf), NewMockTelegraf())
 	require.NoError(t, err)
-	require.Equal(t, "1.32.1\n", buf.String())
+	require.Equal(t, "1.36.4\n", buf.String())
+
+	buf.Reset()
+	versionArgs := []string{os.Args[0], "--version"}
+	err = runApp(versionArgs, buf, NewMockServer(), NewMockConfig(buf), NewMockTelegraf())
+	require.NoError(t, err)
+	require.Equal(t, "0.6.0\n", buf.String())
 }
 
 func TestGlobablBoolFlags(t *testing.T) {

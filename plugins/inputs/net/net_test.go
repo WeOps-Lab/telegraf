@@ -5,16 +5,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/gopsutil/v4/net"
+	"github.com/stretchr/testify/require"
+
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/metric"
-	"github.com/influxdata/telegraf/plugins/inputs/system"
+	"github.com/influxdata/telegraf/plugins/common/psutil"
 	"github.com/influxdata/telegraf/testutil"
-	"github.com/shirou/gopsutil/v3/net"
-	"github.com/stretchr/testify/require"
 )
 
 func TestNetIOStats(t *testing.T) {
-	var mps system.MockPS
+	var mps psutil.MockPS
 	defer mps.AssertExpectations(t)
 
 	netio := net.IOCountersStat{
@@ -44,7 +45,7 @@ func TestNetIOStats(t *testing.T) {
 
 	t.Setenv("HOST_SYS", filepath.Join("testdata", "general", "sys"))
 
-	plugin := &NetIOStats{ps: &mps, skipChecks: true}
+	plugin := &Net{ps: &mps, skipChecks: true}
 
 	var acc testutil.Accumulator
 	require.NoError(t, plugin.Gather(&acc))
@@ -81,7 +82,7 @@ func TestNetIOStats(t *testing.T) {
 }
 
 func TestNetIOStatsSpeedUnsupported(t *testing.T) {
-	var mps system.MockPS
+	var mps psutil.MockPS
 	defer mps.AssertExpectations(t)
 
 	netio := net.IOCountersStat{
@@ -111,7 +112,7 @@ func TestNetIOStatsSpeedUnsupported(t *testing.T) {
 
 	t.Setenv("HOST_SYS", filepath.Join("testdata", "general", "sys"))
 
-	plugin := &NetIOStats{ps: &mps, skipChecks: true}
+	plugin := &Net{ps: &mps, skipChecks: true}
 
 	var acc testutil.Accumulator
 	require.NoError(t, plugin.Gather(&acc))
@@ -148,7 +149,7 @@ func TestNetIOStatsSpeedUnsupported(t *testing.T) {
 }
 
 func TestNetIOStatsNoSpeedFile(t *testing.T) {
-	var mps system.MockPS
+	var mps psutil.MockPS
 	defer mps.AssertExpectations(t)
 
 	netio := net.IOCountersStat{
@@ -178,7 +179,7 @@ func TestNetIOStatsNoSpeedFile(t *testing.T) {
 
 	t.Setenv("HOST_SYS", filepath.Join("testdata", "general", "sys"))
 
-	plugin := &NetIOStats{ps: &mps, skipChecks: true}
+	plugin := &Net{ps: &mps, skipChecks: true}
 
 	var acc testutil.Accumulator
 	require.NoError(t, plugin.Gather(&acc))

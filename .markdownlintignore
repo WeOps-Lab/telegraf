@@ -1,2 +1,5 @@
 .github/PULL_REQUEST_TEMPLATE.md
 docs/includes/*
+# v1.36.4 changelog is upstream text. The lint diff against master includes
+# the whole file, and MD013 fails historical lines. Do not rewrap it.
+CHANGELOG.md

@@ -20,7 +20,8 @@ To generate a file with specific inputs and outputs, you can use the
 telegraf config --input-filter cpu:mem:net:swap --output-filter influxdb:kafka
 ```
 
-[View the full list][flags] of Telegraf commands and flags or by running `telegraf --help`.
+[View the full list][flags] of Telegraf commands and flags or by running
+`telegraf --help`.
 
 ### Windows PowerShell v5 Encoding
 
@@ -64,14 +65,18 @@ If using an environment variable with a single backslash, then enclose the
 variable in single quotes which signifies a string literal (e.g.
 `'C:\Program Files'`).
 
-In addition to this, Telegraf also supports Shell parameter expansion for environment variables
-which allows syntax such as:
+In addition to this, Telegraf also supports Shell parameter expansion for
+environment variables which allows syntax such as:
 
-- `${VARIABLE:-default}` evaluates to default if VARIABLE is unset or empty in the environment.
-- `${VARIABLE-default}` evaluates to default only if VARIABLE is unset in the environment.
-Similarly, the following syntax allows you to specify mandatory variables:
-- `${VARIABLE:?err}` exits with an error message containing err if VARIABLE is unset or empty in the environment.
-- `${VARIABLE?err}` exits with an error message containing err if VARIABLE is unset in the environment.
+- `${VARIABLE:-default}` evaluates to default if VARIABLE is unset or empty in
+                         the environment.
+- `${VARIABLE-default}` evaluates to default only if VARIABLE is unset in the
+                        environment. Similarly, the following syntax allows you
+                        to specify mandatory variables:
+- `${VARIABLE:?err}` exits with an error message containing err if VARIABLE is
+                     unset or empty in the environment.
+- `${VARIABLE?err}` exits with an error message containing err if VARIABLE is
+                     unset in the environment.
 
 When using the `.deb` or `.rpm` packages, you can define environment variables
 in the `/etc/default/telegraf` file.
@@ -261,7 +266,8 @@ The agent table configures Telegraf and the defaults used across all plugins.
 - **metric_buffer_limit**:
   Maximum number of unwritten metrics per output.  Increasing this value
   allows for longer periods of output downtime without dropping metrics at the
-  cost of higher maximum memory usage.
+  cost of higher maximum memory usage. Oldest metrics are overwritten in favor
+  of new ones when the buffer fills up.
 
 - **collection_jitter**:
   Collection jitter is used to jitter the collection by a random [interval][].
@@ -300,6 +306,10 @@ The agent table configures Telegraf and the defaults used across all plugins.
   Log format controls the way messages are logged and can be one of "text",
   "structured" or, on Windows, "eventlog". The output file (if any) is
   determined by the `logfile` setting.
+
+- **structured_log_message_key**:
+  Message key for structured logs, to override the default of "msg".
+  Ignored if `logformat` is not "structured".
 
 - **logfile**:
   Name of the file to be logged to or stderr if unset or empty. This
@@ -361,7 +371,7 @@ The agent table configures Telegraf and the defaults used across all plugins.
 
 - **buffer_directory**:
   The directory to use when in `disk` buffer mode. Each output plugin will make
-  another subdirectory in this directory with the output plugin's name.
+  another subdirectory in this directory with the output plugin's ID.
 
 ## Plugins
 
@@ -396,6 +406,14 @@ Parameters that can be used with any input plugin:
 
   When this value is set on a service input, multiple events occurring at the
   same timestamp may be merged by the output database.
+- **time_source**:
+  Specifies the source of the timestamp on metrics. Possible values are:
+  - `metric` will not alter the metric (default)
+  - `collection_start` sets the timestamp to when collection started
+  - `collection_end` set the timestamp to when collection finished
+
+  `time_source` will NOT be used for service inputs. It is up to each individual
+  service input to set the timestamp.
 - **collection_jitter**:
   Overrides the `collection_jitter` setting of the [agent][Agent] for the
   plugin.  Collection jitter is used to jitter the collection by a random
@@ -575,21 +593,25 @@ Parameters that can be used with any aggregator plugin:
 - **period**: The period on which to flush & clear each aggregator. All
   metrics that are sent with timestamps outside of this period will be ignored
   by the aggregator.
+  The default period is set to 30 seconds.
 - **delay**: The delay before each aggregator is flushed. This is to control
   how long for aggregators to wait before receiving metrics from input
   plugins, in the case that aggregators are flushing and inputs are gathering
   on the same interval.
+  The default delay is set to 100 ms.
 - **grace**: The duration when the metrics will still be aggregated
   by the plugin, even though they're outside of the aggregation period. This
   is needed in a situation when the agent is expected to receive late metrics
   and it's acceptable to roll them up into next aggregation period.
+  The default grace duration is set to 0 s.
 - **drop_original**: If true, the original metric will be dropped by the
   aggregator and will not get sent to the output plugins.
 - **name_override**: Override the base name of the measurement.  (Default is
   the name of the input).
 - **name_prefix**: Specifies a prefix to attach to the measurement name.
 - **name_suffix**: Specifies a suffix to attach to the measurement name.
-- **tags**: A map of tags to apply to the measurement - behavior varies based on aggregator.
+- **tags**: A map of tags to apply to the measurement - behavior varies based on
+            aggregator.
 - **log_level**: Override the log-level for this plugin. Possible values are
   `error`, `warn`, `info` and `debug`.
 
@@ -682,21 +704,21 @@ is tested on metrics after they have passed the `tagpass` test.
 A ["Common Expression Language"][CEL] (CEL) expression with boolean result where
 `true` will allow the metric to pass, otherwise the metric is discarded. This
 filter expression is more general compared to e.g. `namepass` and also allows
-for time-based filtering. An introduction to the CEL language can be found
-[here][CEL intro]. Further details, such as available functions and expressions,
-are provided in the [language definition][CEL lang] as well as in the
-[extension documentation][CEL ext].
+for time-based filtering. Further details, such as available functions and
+expressions, are provided in the [language definition][CEL lang] as well as in
+the [extension documentation][CEL ext] or the
+[CEL language introduction][CEL intro].
 
-**NOTE:** Expressions that may be valid and compile, but fail at runtime will
-result in the expression reporting as `true`. The metrics will pass through
-as a result. An example is when reading a non-existing field. If this happens,
-the evaluation is aborted, an error is logged, and the expression is reported as
+Expressions that may be valid and compile, but fail at runtime will result in
+the expression reporting as `true`. The metrics will pass through as a result.
+An example is when reading a non-existing field. If this happens, the
+evaluation is aborted, an error is logged, and the expression is reported as
 `true`, so the metric passes.
 
-> NOTE: As CEL is an *interpreted* languguage, this type of filtering is much
-> slower compared to `namepass`/`namedrop` and friends. So consider to use the
-> more restricted filter options where possible in case of high-throughput
-> scenarios.
+> [!NOTE]
+> As CEL is an *interpreted* language, this type of filtering is much slower
+> compared to `namepass`/`namedrop` and friends. So consider to use the more
+> restricted filter options where possible in case of high-throughput scenarios.
 
 [CEL]:https://github.com/google/cel-go/tree/master
 [CEL intro]: https://codelabs.developers.google.com/codelabs/cel-go
@@ -878,6 +900,57 @@ select the output.  The tag is removed in the outputs before writing with `tagex
     influxdb_database = "other"
 ```
 
+## Plugin selection via labels and selectors
+
+You can control which plugin instances are enabled by decorating plugins with
+labels in their config and passing one or more selectors on the command line.
+
+### Selectors
+
+Provide selectors with one or more `--select` flags when starting Telegraf. Each
+`--select` value is a semicolon-separated list of key=value pairs:
+
+```text
+<key>=<value>[;<key>=<value>]
+```
+
+- Pairs in a single `--select` value are combined with logical AND (all must
+match).
+- Multiple `--select` flags are combined with logical OR (a plugin is enabled if
+it matches any selector set).
+
+Selectors support simple glob patterns in values (for example `region=us-*`).
+
+Example:
+
+```console
+telegraf --config config.conf --config-directory directory/ \
+  --select="app=payments;region=us-*" \
+  --select="env=prod" \
+  --watch-config --print-plugin-config-source=true
+```
+
+### Labels
+
+Add an optional `labels` table to a plugin, similar to `tags`. Keys and values
+are plain strings.
+
+Example:
+
+```toml
+[[inputs.cpu]]
+  [inputs.cpu.labels]
+    app = "payments"
+    region = "us-east"
+    env = "prod"
+```
+
+Telegraf matches the command-line selectors against a plugin's labels to decide
+whether that plugin instance should be enabled. For details on supported syntax
+and matching rules, see the labels selectors spec.
+
+For more details on the syntax and matching criteria refer, [labels selectors spec][tsd010].
+
 ## Transport Layer Security (TLS)
 
 Reference the detailed [TLS][] documentation.
@@ -895,3 +968,4 @@ Reference the detailed [TLS][] documentation.
 [TLS]: /docs/TLS.md
 [glob pattern]: https://github.com/gobwas/glob#syntax
 [flags]: /docs/COMMANDS_AND_FLAGS.md
+[tsd010]: /docs/specs/tsd-010-labels-and-selectors.md

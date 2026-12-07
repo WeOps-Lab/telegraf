@@ -20,12 +20,14 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/swarm"
+	"github.com/docker/docker/api/types/system"
 
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/config"
 	"github.com/influxdata/telegraf/filter"
 	"github.com/influxdata/telegraf/internal/choice"
 	"github.com/influxdata/telegraf/internal/docker"
+	docker_stats "github.com/influxdata/telegraf/plugins/common/docker"
 	common_tls "github.com/influxdata/telegraf/plugins/common/tls"
 	"github.com/influxdata/telegraf/plugins/inputs"
 )
@@ -33,48 +35,15 @@ import (
 //go:embed sample.conf
 var sampleConfig string
 
-// Docker object
-type Docker struct {
-	Endpoint       string
-	ContainerNames []string `toml:"container_names" deprecated:"1.4.0;1.35.0;use 'container_name_include' instead"`
+var (
+	sizeRegex              = regexp.MustCompile(`^(\d+(\.\d+)*) ?([kKmMgGtTpP])?[bB]?$`)
+	containerStates        = []string{"created", "restarting", "running", "removing", "paused", "exited", "dead"}
+	containerMetricClasses = []string{"cpu", "network", "blkio"}
+	now                    = time.Now
 
-	GatherServices bool `toml:"gather_services"`
-
-	Timeout          config.Duration
-	PerDevice        bool     `toml:"perdevice" deprecated:"1.18.0;1.35.0;use 'perdevice_include' instead"`
-	PerDeviceInclude []string `toml:"perdevice_include"`
-	Total            bool     `toml:"total" deprecated:"1.18.0;1.35.0;use 'total_include' instead"`
-	TotalInclude     []string `toml:"total_include"`
-	TagEnvironment   []string `toml:"tag_env"`
-	LabelInclude     []string `toml:"docker_label_include"`
-	LabelExclude     []string `toml:"docker_label_exclude"`
-
-	ContainerInclude []string `toml:"container_name_include"`
-	ContainerExclude []string `toml:"container_name_exclude"`
-
-	ContainerStateInclude []string `toml:"container_state_include"`
-	ContainerStateExclude []string `toml:"container_state_exclude"`
-
-	StorageObjects []string `toml:"storage_objects"`
-
-	IncludeSourceTag bool `toml:"source_tag"`
-
-	Log telegraf.Logger
-
-	common_tls.ClientConfig
-
-	newEnvClient func() (Client, error)
-	newClient    func(string, *tls.Config) (Client, error)
-
-	client          Client
-	engineHost      string
-	serverVersion   string
-	filtersCreated  bool
-	labelFilter     filter.Filter
-	containerFilter filter.Filter
-	stateFilter     filter.Filter
-	objectTypes     []types.DiskUsageObject
-}
+	minVersion          = semver.MustParse("1.23")
+	minDiskUsageVersion = semver.MustParse("1.42")
+)
 
 // KB, MB, GB, TB, PB...human friendly
 const (
@@ -87,15 +56,58 @@ const (
 	defaultEndpoint = "unix:///var/run/docker.sock"
 )
 
-var (
-	sizeRegex              = regexp.MustCompile(`^(\d+(\.\d+)*) ?([kKmMgGtTpP])?[bB]?$`)
-	containerStates        = []string{"created", "restarting", "running", "removing", "paused", "exited", "dead"}
-	containerMetricClasses = []string{"cpu", "network", "blkio"}
-	now                    = time.Now
+type Docker struct {
+	Endpoint string `toml:"endpoint"`
 
-	minVersion          = semver.MustParse("1.23")
-	minDiskUsageVersion = semver.MustParse("1.42")
-)
+	GatherServices bool `toml:"gather_services"`
+
+	Timeout          config.Duration `toml:"timeout"`
+	PerDeviceInclude []string        `toml:"perdevice_include"`
+	TotalInclude     []string        `toml:"total_include"`
+	TagEnvironment   []string        `toml:"tag_env"`
+	LabelInclude     []string        `toml:"docker_label_include"`
+	LabelExclude     []string        `toml:"docker_label_exclude"`
+
+	ContainerInclude []string `toml:"container_name_include"`
+	ContainerExclude []string `toml:"container_name_exclude"`
+
+	ContainerStateInclude []string `toml:"container_state_include"`
+	ContainerStateExclude []string `toml:"container_state_exclude"`
+
+	StorageObjects []string `toml:"storage_objects"`
+
+	IncludeSourceTag bool `toml:"source_tag"`
+
+	// Podman-specific configuration
+	PodmanCacheTTL config.Duration `toml:"podman_cache_ttl"`
+
+	Log telegraf.Logger `toml:"-"`
+
+	common_tls.ClientConfig
+
+	newEnvClient func() (dockerClient, error)
+	newClient    func(string, *tls.Config) (dockerClient, error)
+
+	client          dockerClient
+	engineHost      string
+	serverVersion   string
+	isPodman        bool
+	filtersCreated  bool
+	labelFilter     filter.Filter
+	containerFilter filter.Filter
+	stateFilter     filter.Filter
+	objectTypes     []types.DiskUsageObject
+
+	// Stats cache for Podman CPU calculation
+	statsCache      map[string]*cachedContainerStats
+	statsCacheMutex sync.Mutex
+}
+
+// cachedContainerStats holds cached stats and metadata for a container
+type cachedContainerStats struct {
+	stats     *container.StatsResponse
+	timestamp time.Time
+}
 
 func (*Docker) SampleConfig() string {
 	return sampleConfig
@@ -110,25 +122,6 @@ func (d *Docker) Init() error {
 	err = choice.CheckSlice(d.TotalInclude, containerMetricClasses)
 	if err != nil {
 		return fmt.Errorf("error validating 'total_include' setting: %w", err)
-	}
-
-	// Temporary logic needed for backwards compatibility until 'perdevice' setting is removed.
-	if d.PerDevice {
-		if !choice.Contains("network", d.PerDeviceInclude) {
-			d.PerDeviceInclude = append(d.PerDeviceInclude, "network")
-		}
-		if !choice.Contains("blkio", d.PerDeviceInclude) {
-			d.PerDeviceInclude = append(d.PerDeviceInclude, "blkio")
-		}
-	}
-
-	// Temporary logic needed for backwards compatibility until 'total' setting is removed.
-	if !d.Total {
-		if choice.Contains("cpu", d.TotalInclude) {
-			d.TotalInclude = []string{"cpu"}
-		} else {
-			d.TotalInclude = []string{}
-		}
 	}
 
 	d.objectTypes = make([]types.DiskUsageObject, 0, len(d.StorageObjects))
@@ -149,32 +142,61 @@ func (d *Docker) Init() error {
 	return nil
 }
 
-// Gather metrics from the docker server.
-func (d *Docker) Gather(acc telegraf.Accumulator) error {
-	if d.client == nil {
-		c, err := d.getNewClient()
-		if err != nil {
-			return err
-		}
-		d.client = c
+func (d *Docker) Start(telegraf.Accumulator) error {
+	// Get client
+	c, err := d.getNewClient()
+	if err != nil {
+		return err
+	}
+	d.client = c
 
-		version, err := semver.NewVersion(d.client.ClientVersion())
-		if err != nil {
-			return err
-		}
-
-		if version.LessThan(minVersion) {
-			d.Log.Warnf("Unsupported api version (%v.%v), upgrade to docker engine 1.12 or later (api version 1.24)",
-				version.Major(), version.Minor())
-		} else if version.LessThan(minDiskUsageVersion) && len(d.objectTypes) > 0 {
-			d.Log.Warnf("Unsupported api version for disk usage (%v.%v), upgrade to docker engine 23.0 or later (api version 1.42)",
-				version.Major(), version.Minor())
-		}
+	// Check API version compatibility
+	version, err := semver.NewVersion(d.client.ClientVersion())
+	if err != nil {
+		return fmt.Errorf("failed to parse client version: %w", err)
 	}
 
-	// Close any idle connections in the end of gathering
-	defer d.client.Close()
+	if version.LessThan(minVersion) {
+		d.Log.Warnf("Unsupported api version (%v.%v), upgrade to docker engine 1.12 or later (api version 1.24)",
+			version.Major(), version.Minor())
+	} else if version.LessThan(minDiskUsageVersion) && len(d.objectTypes) > 0 {
+		d.Log.Warnf("Unsupported api version for disk usage (%v.%v), upgrade to docker engine 23.0 or later (api version 1.42)",
+			version.Major(), version.Minor())
+	}
 
+	// Get info from docker daemon for Podman detection
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(d.Timeout))
+	defer cancel()
+
+	info, err := d.client.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get Docker info: %w", err)
+	}
+
+	d.engineHost = info.Name
+	d.serverVersion = info.ServerVersion
+
+	// Detect if we're connected to Podman
+	d.isPodman = d.detectPodman(&info)
+
+	if d.isPodman {
+		// Initialize stats cache only for Podman to save memory for Docker users
+		d.statsCache = make(map[string]*cachedContainerStats)
+		d.Log.Debugf("Detected Podman engine (version: %s, name: %s), using stats caching for accurate CPU measurements", info.ServerVersion, info.Name)
+	}
+
+	return nil
+}
+
+func (d *Docker) Stop() {
+	// Close client connection if exists
+	if d.client != nil {
+		d.client.Close()
+		d.client = nil
+	}
+}
+
+func (d *Docker) Gather(acc telegraf.Accumulator) error {
 	// Create label filters if not already created
 	if !d.filtersCreated {
 		err := d.createLabelFilters()
@@ -236,7 +258,7 @@ func (d *Docker) Gather(acc telegraf.Accumulator) error {
 	var wg sync.WaitGroup
 	wg.Add(len(containers))
 	for _, cntnr := range containers {
-		go func(c types.Container) {
+		go func(c container.Summary) {
 			defer wg.Done()
 			if err := d.gatherContainer(c, acc); err != nil {
 				acc.AddError(err)
@@ -250,6 +272,11 @@ func (d *Docker) Gather(acc telegraf.Accumulator) error {
 		d.gatherDiskUsage(acc, types.DiskUsageOptions{Types: d.objectTypes})
 	}
 
+	// Clean up stale cache entries for Podman
+	if d.isPodman {
+		d.cleanupStaleCache()
+	}
+
 	return nil
 }
 
@@ -257,7 +284,7 @@ func (d *Docker) gatherSwarmInfo(acc telegraf.Accumulator) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(d.Timeout))
 	defer cancel()
 
-	services, err := d.client.ServiceList(ctx, types.ServiceListOptions{})
+	services, err := d.client.ServiceList(ctx, swarm.ServiceListOptions{})
 	if errors.Is(err, context.DeadlineExceeded) {
 		return errServiceTimeout
 	}
@@ -266,18 +293,15 @@ func (d *Docker) gatherSwarmInfo(acc telegraf.Accumulator) error {
 	}
 
 	if len(services) > 0 {
-		tasks, err := d.client.TaskList(ctx, types.TaskListOptions{})
+		tasks, err := d.client.TaskList(ctx, swarm.TaskListOptions{})
 		if err != nil {
 			return err
 		}
 
-		nodes, err := d.client.NodeList(ctx, types.NodeListOptions{})
+		nodes, err := d.client.NodeList(ctx, swarm.NodeListOptions{})
 		if err != nil {
 			return err
 		}
-
-		running := map[string]int{}
-		tasksNoShutdown := map[string]uint64{}
 
 		activeNodes := make(map[string]struct{})
 		for _, n := range nodes {
@@ -286,6 +310,8 @@ func (d *Docker) gatherSwarmInfo(acc telegraf.Accumulator) error {
 			}
 		}
 
+		tasksNoShutdown := make(map[string]uint64, len(tasks))
+		running := make(map[string]int, len(tasks))
 		for _, task := range tasks {
 			if task.DesiredState != swarm.TaskStateShutdown {
 				tasksNoShutdown[task.ServiceID]++
@@ -297,8 +323,8 @@ func (d *Docker) gatherSwarmInfo(acc telegraf.Accumulator) error {
 		}
 
 		for _, service := range services {
-			tags := map[string]string{}
-			fields := make(map[string]interface{})
+			tags := make(map[string]string, 3)
+			fields := make(map[string]interface{}, 2)
 			now := time.Now()
 			tags["service_id"] = service.ID
 			tags["service_name"] = service.Spec.Name
@@ -310,6 +336,18 @@ func (d *Docker) gatherSwarmInfo(acc telegraf.Accumulator) error {
 				tags["service_mode"] = "global"
 				fields["tasks_running"] = running[service.ID]
 				fields["tasks_desired"] = tasksNoShutdown[service.ID]
+			} else if service.Spec.Mode.ReplicatedJob != nil {
+				tags["service_mode"] = "replicated_job"
+				fields["tasks_running"] = running[service.ID]
+				if service.Spec.Mode.ReplicatedJob.MaxConcurrent != nil {
+					fields["max_concurrent"] = *service.Spec.Mode.ReplicatedJob.MaxConcurrent
+				}
+				if service.Spec.Mode.ReplicatedJob.TotalCompletions != nil {
+					fields["total_completions"] = *service.Spec.Mode.ReplicatedJob.TotalCompletions
+				}
+			} else if service.Spec.Mode.GlobalJob != nil {
+				tags["service_mode"] = "global_job"
+				fields["tasks_running"] = running[service.ID]
 			} else {
 				d.Log.Error("Unknown replica mode")
 			}
@@ -375,7 +413,7 @@ func (d *Docker) gatherInfo(acc telegraf.Accumulator) error {
 	var (
 		// "docker_devicemapper" measurement fields
 		poolName           string
-		deviceMapperFields = map[string]interface{}{}
+		deviceMapperFields = make(map[string]interface{}, len(info.DriverStatus))
 	)
 
 	for _, rawData := range info.DriverStatus {
@@ -468,7 +506,7 @@ func parseContainerName(containerNames []string) string {
 }
 
 func (d *Docker) gatherContainer(
-	cntnr types.Container,
+	cntnr container.Summary,
 	acc telegraf.Accumulator,
 ) error {
 	var v *container.StatsResponse
@@ -500,6 +538,7 @@ func (d *Docker) gatherContainer(
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(d.Timeout))
 	defer cancel()
 
+	// Get container stats
 	r, err := d.client.ContainerStats(ctx, cntnr.ID, false)
 	if errors.Is(err, context.DeadlineExceeded) {
 		return errStatsTimeout
@@ -507,8 +546,9 @@ func (d *Docker) gatherContainer(
 	if err != nil {
 		return fmt.Errorf("error getting docker stats: %w", err)
 	}
-
 	defer r.Body.Close()
+
+	daemonOSType := r.OSType
 	dec := json.NewDecoder(r.Body)
 	if err = dec.Decode(&v); err != nil {
 		if errors.Is(err, io.EOF) {
@@ -516,7 +556,11 @@ func (d *Docker) gatherContainer(
 		}
 		return fmt.Errorf("error decoding: %w", err)
 	}
-	daemonOSType := r.OSType
+
+	// For Podman, fix the CPU stats using cache if available
+	if d.isPodman && v != nil {
+		d.fixPodmanCPUStats(cntnr.ID, v)
+	}
 
 	// Add labels to tags
 	for k, label := range cntnr.Labels {
@@ -529,7 +573,7 @@ func (d *Docker) gatherContainer(
 }
 
 func (d *Docker) gatherContainerInspect(
-	cntnr types.Container,
+	cntnr container.Summary,
 	acc telegraf.Accumulator,
 	tags map[string]string,
 	daemonOSType string,
@@ -664,10 +708,10 @@ func (d *Docker) parseContainerStats(
 		memfields["limit"] = stat.MemoryStats.Limit
 		memfields["max_usage"] = stat.MemoryStats.MaxUsage
 
-		mem := CalculateMemUsageUnixNoCache(stat.MemoryStats)
+		mem := docker_stats.CalculateMemUsageUnixNoCache(stat.MemoryStats)
 		memLimit := float64(stat.MemoryStats.Limit)
 		memfields["usage"] = uint64(mem)
-		memfields["usage_percent"] = CalculateMemPercentUnixNoCache(memLimit, mem)
+		memfields["usage_percent"] = docker_stats.CalculateMemPercentUnixNoCache(memLimit, mem)
 	} else {
 		memfields["commit_bytes"] = stat.MemoryStats.Commit
 		memfields["commit_peak_bytes"] = stat.MemoryStats.CommitPeak
@@ -691,10 +735,10 @@ func (d *Docker) parseContainerStats(
 		if daemonOSType != "windows" {
 			previousCPU := stat.PreCPUStats.CPUUsage.TotalUsage
 			previousSystem := stat.PreCPUStats.SystemUsage
-			cpuPercent := CalculateCPUPercentUnix(previousCPU, previousSystem, stat)
+			cpuPercent := docker_stats.CalculateCPUPercentUnix(previousCPU, previousSystem, stat)
 			cpufields["usage_percent"] = cpuPercent
 		} else {
-			cpuPercent := calculateCPUPercentWindows(stat)
+			cpuPercent := docker_stats.CalculateCPUPercentWindows(stat)
 			cpufields["usage_percent"] = cpuPercent
 		}
 
@@ -1012,11 +1056,6 @@ func parseSize(sizeStr string) (int64, error) {
 }
 
 func (d *Docker) createContainerFilters() error {
-	// Backwards compatibility for deprecated `container_names` parameter.
-	if len(d.ContainerNames) > 0 {
-		d.ContainerInclude = append(d.ContainerInclude, d.ContainerNames...)
-	}
-
 	containerFilter, err := filter.NewIncludeExcludeFilter(d.ContainerInclude, d.ContainerExclude)
 	if err != nil {
 		return err
@@ -1046,7 +1085,7 @@ func (d *Docker) createContainerStateFilters() error {
 	return nil
 }
 
-func (d *Docker) getNewClient() (Client, error) {
+func (d *Docker) getNewClient() (dockerClient, error) {
 	if d.Endpoint == "ENV" {
 		return d.newEnvClient()
 	}
@@ -1059,16 +1098,106 @@ func (d *Docker) getNewClient() (Client, error) {
 	return d.newClient(d.Endpoint, tlsConfig)
 }
 
+// detectPodman detects if we're connected to Podman by checking Docker info response.
+// Uses a conservative approach prioritizing explicit indicators over heuristics.
+func (d *Docker) detectPodman(info *system.Info) bool {
+	sv := strings.ToLower(info.ServerVersion)
+	name := strings.ToLower(info.Name)
+	endpoint := strings.ToLower(d.Endpoint)
+
+	// 1. Explicit Docker indicators (highest confidence)
+	if strings.Contains(sv, "docker") || strings.Contains(name, "docker") ||
+		strings.Contains(info.InitBinary, "docker") {
+		return false
+	}
+
+	// 2. Explicit Podman indicators (highest confidence)
+	if strings.Contains(sv, "podman") || strings.Contains(name, "podman") ||
+		strings.Contains(endpoint, "podman") {
+		return true
+	}
+
+	// 3. Exclude other known container runtimes
+	if strings.Contains(name, "kubernetes") || strings.Contains(name, "containerd") ||
+		strings.Contains(endpoint, "containerd") {
+		return false
+	}
+
+	// 4. Podman heuristics - conservative approach
+	// Common Podman patterns: crun runtime, localhost domains, short names, container sockets
+	if info.InitBinary == "crun" ||
+		strings.Contains(name, "localhost") ||
+		strings.Contains(endpoint, "container.sock") ||
+		(len(name) <= 4 && name != "") {
+		return true
+	}
+
+	// 5. Default to Docker for safety
+	return false
+}
+
+// fixPodmanCPUStats fixes Podman's CPU stats using cached previous stats
+func (d *Docker) fixPodmanCPUStats(containerID string, current *container.StatsResponse) {
+	now := time.Now()
+	ttl := time.Duration(d.PodmanCacheTTL)
+
+	// Single lock for read-check-update operation
+	d.statsCacheMutex.Lock()
+	defer d.statsCacheMutex.Unlock()
+
+	if cached, exists := d.statsCache[containerID]; exists && cached != nil && cached.stats != nil {
+		// Check if cached stats are recent enough
+		age := now.Sub(cached.timestamp)
+		if age <= ttl {
+			// Use cached stats as PreCPUStats for accurate CPU calculation
+			current.PreCPUStats = cached.stats.CPUStats
+			d.Log.Tracef("Podman stats cache hit for container %s (age: %v)", hostnameFromID(containerID), age)
+		} else {
+			d.Log.Tracef("Podman stats cache expired for container %s (age: %v)", hostnameFromID(containerID), age)
+		}
+	} else {
+		d.Log.Tracef("Podman stats cache miss for container %s (first collection)", hostnameFromID(containerID))
+	}
+
+	// Update cache with current stats (reuse timestamp)
+	d.statsCache[containerID] = &cachedContainerStats{
+		stats:     current,
+		timestamp: now,
+	}
+}
+
+// cleanupStaleCache removes expired entries from the stats cache
+func (d *Docker) cleanupStaleCache() {
+	if len(d.statsCache) == 0 {
+		return // Early exit if cache is empty
+	}
+
+	d.statsCacheMutex.Lock()
+	defer d.statsCacheMutex.Unlock()
+
+	cutoff := time.Now().Add(-time.Duration(d.PodmanCacheTTL))
+	expiredCount := 0
+
+	for id, cached := range d.statsCache {
+		if cached.timestamp.Before(cutoff) {
+			delete(d.statsCache, id)
+			expiredCount++
+		}
+	}
+
+	d.Log.Tracef("Cleaned up %d expired entries from Podman stats cache", expiredCount)
+}
+
 func init() {
 	inputs.Add("docker", func() telegraf.Input {
 		return &Docker{
-			PerDevice:        true,
 			PerDeviceInclude: []string{"cpu"},
 			TotalInclude:     []string{"cpu", "blkio", "network"},
 			Timeout:          config.Duration(time.Second * 5),
 			Endpoint:         defaultEndpoint,
-			newEnvClient:     NewEnvClient,
-			newClient:        NewClient,
+			PodmanCacheTTL:   config.Duration(60 * time.Second),
+			newEnvClient:     newEnvClient,
+			newClient:        newClient,
 			filtersCreated:   false,
 		}
 	})

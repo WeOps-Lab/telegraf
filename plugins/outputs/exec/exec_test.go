@@ -128,7 +128,6 @@ func TestExec(t *testing.T) {
 			name:    "test no metrics output",
 			command: []string{"tee"},
 			err:     false,
-			metrics: []telegraf.Metric{},
 		},
 	}
 
@@ -167,10 +166,10 @@ func TestTruncate(t *testing.T) {
 			len:  len("hola") + len("..."),
 		},
 	}
-	c := CommandRunner{}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := c.truncate(*tt.buf)
+			s := truncate(*tt.buf)
 			require.Len(t, s, tt.len)
 		})
 	}

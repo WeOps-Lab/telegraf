@@ -12,18 +12,7 @@ import (
 )
 
 const (
-	MongosProcess = "mongos"
-)
-
-// Flags to determine cases when to activate/deactivate columns for output.
-const (
-	Always   = 1 << iota // always activate the column
-	Discover             // only active when mongostat is in discover mode
-	Repl                 // only active if one of the nodes being monitored is in a replset
-	Locks                // only active if node is capable of calculating lock info
-	AllOnly              // only active if mongostat was run with --all option
-	MMAPOnly             // only active if node has mmap-specific fields
-	WTOnly               // only active if node has wiredtiger-specific fields
+	mongosProcess = "mongos"
 )
 
 type mongoStatus struct {
@@ -31,7 +20,7 @@ type mongoStatus struct {
 	ServerStatus  *serverStatus
 	ReplSetStatus *replSetStatus
 	ClusterStatus *clusterStatus
-	DbStats       *dbStats
+	DBStats       *dbStats
 	ColStats      *colStats
 	ShardStats    *shardStats
 	OplogStats    *oplogStats
@@ -72,18 +61,18 @@ type serverStatus struct {
 
 // dbStats stores stats from all dbs
 type dbStats struct {
-	Dbs []db
+	DBs []db
 }
 
 // db represent a single DB
 type db struct {
 	Name        string
-	DbStatsData *dbStatsData
+	DBStatsData *dbStatsData
 }
 
 // dbStatsData stores stats from a db
 type dbStatsData struct {
-	Db          string      `bson:"db"`
+	DB          string      `bson:"db"`
 	Collections int64       `bson:"collections"`
 	Objects     int64       `bson:"objects"`
 	AvgObjSize  float64     `bson:"avgObjSize"`
@@ -104,7 +93,7 @@ type colStats struct {
 
 type collection struct {
 	Name         string
-	DbName       string
+	DBName       string
 	ColStatsData *colStatsData
 }
 
@@ -557,48 +546,6 @@ type storageStats struct {
 	FreelistSearchScanned         int64 `bson:"freelist.search.scanned"`
 }
 
-// statHeader describes a single column for mongostat's terminal output, its formatting, and in which modes it should be displayed.
-type statHeader struct {
-	// The text to appear in the column's header cell
-	HeaderText string
-
-	// Bitmask containing flags to determine if this header is active or not
-	ActivateFlags int
-}
-
-// StatHeaders are the complete set of data metrics supported by mongostat.
-var StatHeaders = []statHeader{
-	{"", Always}, // placeholder for hostname column (blank header text)
-	{"insert", Always},
-	{"query", Always},
-	{"update", Always},
-	{"delete", Always},
-	{"getmore", Always},
-	{"command", Always},
-	{"% dirty", WTOnly},
-	{"% used", WTOnly},
-	{"flushes", Always},
-	{"mapped", MMAPOnly},
-	{"vsize", Always},
-	{"res", Always},
-	{"non-mapped", MMAPOnly | AllOnly},
-	{"faults", MMAPOnly},
-	{"lr|lw %", MMAPOnly | AllOnly},
-	{"lrt|lwt", MMAPOnly | AllOnly},
-	{"    locked db", Locks},
-	{"qr|qw", Always},
-	{"ar|aw", Always},
-	{"netIn", Always},
-	{"netOut", Always},
-	{"conn", Always},
-	{"set", Repl},
-	{"repl", Repl},
-	{"time", Always},
-}
-
-// NamespacedLocks stores information on the lockStatus of namespaces.
-type NamespacedLocks map[string]lockStatus
-
 // lockUsage stores information related to a namespace's lock usage.
 type lockUsage struct {
 	Namespace string
@@ -804,7 +751,7 @@ type statLine struct {
 	JumboChunksCount int64
 
 	// DB stats field
-	DbStatsLines []dbStatLine
+	DBStatsLines []dbStatLine
 
 	// Col Stats field
 	ColStatsLines []colStatLine
@@ -860,7 +807,7 @@ type dbStatLine struct {
 }
 type colStatLine struct {
 	Name           string
-	DbName         string
+	DBName         string
 	Count          int64
 	Size           int64
 	AvgObjSize     float64
@@ -890,7 +837,7 @@ type topStatLine struct {
 }
 
 func parseLocks(stat serverStatus) map[string]lockUsage {
-	returnVal := map[string]lockUsage{}
+	returnVal := make(map[string]lockUsage, len(stat.Locks))
 	for namespace, lockInfo := range stat.Locks {
 		returnVal[namespace] = lockUsage{
 			namespace,
@@ -931,8 +878,8 @@ func diff(newVal, oldVal, sampleTime int64) (avg, newValue int64) {
 	return d / sampleTime, newVal
 }
 
-// NewStatLine constructs a statLine object from two mongoStatus objects.
-func NewStatLine(oldMongo, newMongo mongoStatus, key string, all bool, sampleSecs int64) *statLine {
+// newStatLine constructs a statLine object from two mongoStatus objects.
+func newStatLine(oldMongo, newMongo mongoStatus, key string, sampleSecs int64) *statLine {
 	oldStat := *oldMongo.ServerStatus
 	newStat := *newMongo.ServerStatus
 
@@ -1179,7 +1126,7 @@ func NewStatLine(oldMongo, newMongo mongoStatus, key string, all bool, sampleSec
 
 	returnVal.Time = newMongo.SampleTime
 	returnVal.IsMongos =
-		newStat.ShardCursorType != nil || strings.HasPrefix(newStat.Process, MongosProcess)
+		newStat.ShardCursorType != nil || strings.HasPrefix(newStat.Process, mongosProcess)
 
 	// BEGIN code modification
 	if oldStat.Mem.Supported.(bool) {
@@ -1190,7 +1137,7 @@ func NewStatLine(oldMongo, newMongo mongoStatus, key string, all bool, sampleSec
 		returnVal.Virtual = newStat.Mem.Virtual
 		returnVal.Resident = newStat.Mem.Resident
 
-		if !returnVal.IsMongos && all {
+		if !returnVal.IsMongos {
 			returnVal.NonMapped = newStat.Mem.Virtual - newStat.Mem.Mapped
 		}
 	}
@@ -1400,16 +1347,16 @@ func NewStatLine(oldMongo, newMongo mongoStatus, key string, all bool, sampleSec
 		returnVal.OplogStats = newMongo.OplogStats
 	}
 
-	if newMongo.DbStats != nil {
-		newDbStats := *newMongo.DbStats
-		for _, db := range newDbStats.Dbs {
-			dbStatsData := db.DbStatsData
+	if newMongo.DBStats != nil {
+		newDBStats := *newMongo.DBStats
+		for _, db := range newDBStats.DBs {
+			dbStatsData := db.DBStatsData
 			// mongos doesn't have the db key, so setting the db name
-			if dbStatsData.Db == "" {
-				dbStatsData.Db = db.Name
+			if dbStatsData.DB == "" {
+				dbStatsData.DB = db.Name
 			}
 			dbStatLine := &dbStatLine{
-				Name:        dbStatsData.Db,
+				Name:        dbStatsData.DB,
 				Collections: dbStatsData.Collections,
 				Objects:     dbStatsData.Objects,
 				AvgObjSize:  dbStatsData.AvgObjSize,
@@ -1422,7 +1369,7 @@ func NewStatLine(oldMongo, newMongo mongoStatus, key string, all bool, sampleSec
 				FsTotalSize: dbStatsData.FsTotalSize,
 				FsUsedSize:  dbStatsData.FsUsedSize,
 			}
-			returnVal.DbStatsLines = append(returnVal.DbStatsLines, *dbStatLine)
+			returnVal.DBStatsLines = append(returnVal.DBStatsLines, *dbStatLine)
 		}
 	}
 
@@ -1435,7 +1382,7 @@ func NewStatLine(oldMongo, newMongo mongoStatus, key string, all bool, sampleSec
 			}
 			colStatLine := &colStatLine{
 				Name:           colStatsData.Collection,
-				DbName:         col.DbName,
+				DBName:         col.DBName,
 				Count:          colStatsData.Count,
 				Size:           colStatsData.Size,
 				AvgObjSize:     colStatsData.AvgObjSize,
@@ -1454,7 +1401,7 @@ func NewStatLine(oldMongo, newMongo mongoStatus, key string, all bool, sampleSec
 		returnVal.TotalAvailable = newShardStats.TotalAvailable
 		returnVal.TotalCreated = newShardStats.TotalCreated
 		returnVal.TotalRefreshing = newShardStats.TotalRefreshing
-		returnVal.ShardHostStatsLines = map[string]shardHostStatLine{}
+		returnVal.ShardHostStatsLines = make(map[string]shardHostStatLine, len(newShardStats.Hosts))
 		for host, stats := range newShardStats.Hosts {
 			shardStatLine := &shardHostStatLine{
 				InUse:      stats.InUse,

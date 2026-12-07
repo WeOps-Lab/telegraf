@@ -2,7 +2,6 @@ package dcos
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,7 +11,7 @@ import (
 
 type mockClient struct {
 	SetTokenF            func()
-	LoginF               func(ctx context.Context, sa *ServiceAccount) (*authToken, error)
+	LoginF               func(ctx context.Context, sa *serviceAccount) (*authToken, error)
 	GetSummaryF          func() (*summary, error)
 	GetContainersF       func() ([]container, error)
 	GetNodeMetricsF      func() (*metrics, error)
@@ -20,31 +19,31 @@ type mockClient struct {
 	GetAppMetricsF       func(ctx context.Context, node, container string) (*metrics, error)
 }
 
-func (c *mockClient) SetToken(string) {
+func (c *mockClient) setToken(string) {
 	c.SetTokenF()
 }
 
-func (c *mockClient) Login(ctx context.Context, sa *ServiceAccount) (*authToken, error) {
+func (c *mockClient) login(ctx context.Context, sa *serviceAccount) (*authToken, error) {
 	return c.LoginF(ctx, sa)
 }
 
-func (c *mockClient) GetSummary(context.Context) (*summary, error) {
+func (c *mockClient) getSummary(context.Context) (*summary, error) {
 	return c.GetSummaryF()
 }
 
-func (c *mockClient) GetContainers(context.Context, string) ([]container, error) {
+func (c *mockClient) getContainers(context.Context, string) ([]container, error) {
 	return c.GetContainersF()
 }
 
-func (c *mockClient) GetNodeMetrics(context.Context, string) (*metrics, error) {
+func (c *mockClient) getNodeMetrics(context.Context, string) (*metrics, error) {
 	return c.GetNodeMetricsF()
 }
 
-func (c *mockClient) GetContainerMetrics(ctx context.Context, node, container string) (*metrics, error) {
+func (c *mockClient) getContainerMetrics(ctx context.Context, node, container string) (*metrics, error) {
 	return c.GetContainerMetricsF(ctx, node, container)
 }
 
-func (c *mockClient) GetAppMetrics(ctx context.Context, node, container string) (*metrics, error) {
+func (c *mockClient) getAppMetrics(ctx context.Context, node, container string) (*metrics, error) {
 	return c.GetAppMetricsF(ctx, node, container)
 }
 
@@ -197,10 +196,9 @@ func TestAddNodeMetrics(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var acc testutil.Accumulator
-			dcos := &DCOS{}
-			dcos.addNodeMetrics(&acc, "a", tt.metrics)
+			addNodeMetrics(&acc, "a", tt.metrics)
 			for i, ok := range tt.check(&acc) {
-				require.True(t, ok, fmt.Sprintf("Index was not true: %d", i))
+				require.Truef(t, ok, "Index was not true: %d", i)
 			}
 		})
 	}
@@ -268,10 +266,9 @@ func TestAddContainerMetrics(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var acc testutil.Accumulator
-			dcos := &DCOS{}
-			dcos.addContainerMetrics(&acc, "a", tt.metrics)
+			addContainerMetrics(&acc, "a", tt.metrics)
 			for i, ok := range tt.check(&acc) {
-				require.True(t, ok, fmt.Sprintf("Index was not true: %d", i))
+				require.Truef(t, ok, "Index was not true: %d", i)
 			}
 		})
 	}
@@ -342,10 +339,9 @@ func TestAddAppMetrics(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var acc testutil.Accumulator
-			dcos := &DCOS{}
-			dcos.addAppMetrics(&acc, "a", tt.metrics)
+			addAppMetrics(&acc, "a", tt.metrics)
 			for i, ok := range tt.check(&acc) {
-				require.True(t, ok, fmt.Sprintf("Index was not true: %d", i))
+				require.Truef(t, ok, "Index was not true: %d", i)
 			}
 		})
 	}
@@ -356,7 +352,7 @@ func TestGatherFilterNode(t *testing.T) {
 		name        string
 		nodeInclude []string
 		nodeExclude []string
-		client      Client
+		client      client
 		check       func(*testutil.Accumulator) []bool
 	}{
 		{
@@ -366,7 +362,6 @@ func TestGatherFilterNode(t *testing.T) {
 				GetSummaryF: func() (*summary, error) {
 					return &summary{
 						Cluster: "a",
-						Slaves:  []slave{},
 					}, nil
 				},
 			},
@@ -391,7 +386,7 @@ func TestGatherFilterNode(t *testing.T) {
 					}, nil
 				},
 				GetContainersF: func() ([]container, error) {
-					return []container{}, nil
+					return nil, nil
 				},
 				GetNodeMetricsF: func() (*metrics, error) {
 					return &metrics{
@@ -434,7 +429,7 @@ func TestGatherFilterNode(t *testing.T) {
 			err := dcos.Gather(&acc)
 			require.NoError(t, err)
 			for i, ok := range tt.check(&acc) {
-				require.True(t, ok, fmt.Sprintf("Index was not true: %d", i))
+				require.Truef(t, ok, "Index was not true: %d", i)
 			}
 		})
 	}

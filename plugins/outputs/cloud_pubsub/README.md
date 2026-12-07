@@ -1,7 +1,11 @@
 # Google Cloud PubSub Output Plugin
 
-The GCP PubSub plugin publishes metrics to a [Google Cloud PubSub][pubsub] topic
-as one of the supported [output data formats][].
+This plugin publishes metrics to a [Google Cloud PubSub][pubsub] topic in one
+of the supported [data formats][data_formats].
+
+⭐ Telegraf v1.10.0
+🏷️ cloud, messaging
+💻 all
 
 ## Global configuration options <!-- @/docs/includes/plugin_config.md -->
 
@@ -44,7 +48,7 @@ See the [CONFIGURATION.md][CONFIGURATION.md] for more details.
 
   ## The following publish_* parameters specifically configures batching
   ## requests made to the GCP Cloud PubSub API via the PubSub Golang library. Read
-  ## more here: https://godoc.org/cloud.google.com/go/pubsub#PublishSettings
+  ## more here: https://godoc.org/cloud.google.com/go/pubsub/v2#PublishSettings
 
   ## Optional. Send a request to PubSub (i.e. actually publish a batch)
   ## when it has this many PubSub messages. If send_batched is true,
@@ -75,4 +79,4 @@ See the [CONFIGURATION.md][CONFIGURATION.md] for more details.
 ```
 
 [pubsub]: https://cloud.google.com/pubsub
-[output data formats]: /docs/DATA_FORMATS_OUTPUT.md
+[data_formats]: /docs/DATA_FORMATS_OUTPUT.md

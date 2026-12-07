@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"time"
@@ -40,7 +41,6 @@ type InfluxDBListener struct {
 	ReadTimeout        config.Duration `toml:"read_timeout"`
 	WriteTimeout       config.Duration `toml:"write_timeout"`
 	MaxBodySize        config.Size     `toml:"max_body_size"`
-	MaxLineSize        config.Size     `toml:"max_line_size" deprecated:"1.14.0;1.35.0;parser now handles lines of unlimited length and option is ignored"`
 	BasicUsername      string          `toml:"basic_username"`
 	BasicPassword      string          `toml:"basic_password"`
 	TokenSharedSecret  string          `toml:"token_shared_secret"`
@@ -75,30 +75,8 @@ func (*InfluxDBListener) SampleConfig() string {
 	return sampleConfig
 }
 
-func (h *InfluxDBListener) Gather(_ telegraf.Accumulator) error {
+func (*InfluxDBListener) Gather(telegraf.Accumulator) error {
 	return nil
-}
-
-func (h *InfluxDBListener) routes() {
-	var authHandler func(http.Handler) http.Handler
-	if h.TokenSharedSecret != "" {
-		authHandler = internal.JWTAuthHandler(h.TokenSharedSecret, h.TokenUsername,
-			func(_ http.ResponseWriter) {
-				h.authFailures.Incr(1)
-			},
-		)
-	} else {
-		authHandler = internal.BasicAuthHandler(h.BasicUsername, h.BasicPassword, "influxdb",
-			func(_ http.ResponseWriter) {
-				h.authFailures.Incr(1)
-			},
-		)
-	}
-
-	h.mux.Handle("/write", authHandler(h.handleWrite()))
-	h.mux.Handle("/query", authHandler(h.handleQuery()))
-	h.mux.Handle("/ping", h.handlePing())
-	h.mux.Handle("/", authHandler(h.handleDefault()))
 }
 
 func (h *InfluxDBListener) Init() error {
@@ -138,7 +116,6 @@ func (h *InfluxDBListener) Init() error {
 	return nil
 }
 
-// Start starts the InfluxDB listener service.
 func (h *InfluxDBListener) Start(acc telegraf.Accumulator) error {
 	h.acc = acc
 
@@ -182,12 +159,33 @@ func (h *InfluxDBListener) Start(acc telegraf.Accumulator) error {
 	return nil
 }
 
-// Stop cleans up all resources
 func (h *InfluxDBListener) Stop() {
 	err := h.server.Shutdown(context.Background())
 	if err != nil {
 		h.Log.Infof("Error shutting down HTTP server: %v", err.Error())
 	}
+}
+
+func (h *InfluxDBListener) routes() {
+	var authHandler func(http.Handler) http.Handler
+	if h.TokenSharedSecret != "" {
+		authHandler = internal.JWTAuthHandler(h.TokenSharedSecret, h.TokenUsername,
+			func(_ http.ResponseWriter) {
+				h.authFailures.Incr(1)
+			},
+		)
+	} else {
+		authHandler = internal.BasicAuthHandler(h.BasicUsername, h.BasicPassword, "influxdb",
+			func(_ http.ResponseWriter) {
+				h.authFailures.Incr(1)
+			},
+		)
+	}
+
+	h.mux.Handle("/write", authHandler(h.handleWrite()))
+	h.mux.Handle("/query", authHandler(h.handleQuery()))
+	h.mux.Handle("/ping", h.handlePing())
+	h.mux.Handle("/", authHandler(h.handleDefault()))
 }
 
 func (h *InfluxDBListener) ServeHTTP(res http.ResponseWriter, req *http.Request) {
@@ -449,7 +447,7 @@ func (h *InfluxDBListener) handleWriteUpstreamParser(res http.ResponseWriter, re
 
 		h.acc.AddMetric(m)
 	}
-	if !errors.Is(err, influx_upstream.ErrEOF) {
+	if !errors.Is(err, io.EOF) {
 		h.Log.Debugf("Error parsing the request body: %v", err.Error())
 		if err := badRequest(res, err.Error()); err != nil {
 			h.Log.Debugf("error in bad-request: %v", err)
@@ -528,13 +526,6 @@ func getPrecisionMultiplier(precision string) time.Duration {
 }
 
 func init() {
-	// http_listener deprecated in 1.9
-	inputs.Add("http_listener", func() telegraf.Input {
-		return &InfluxDBListener{
-			ServiceAddress: ":8186",
-			timeFunc:       time.Now,
-		}
-	})
 	inputs.Add("influxdb_listener", func() telegraf.Input {
 		return &InfluxDBListener{
 			ServiceAddress: ":8186",

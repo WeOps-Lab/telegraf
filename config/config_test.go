@@ -42,35 +42,26 @@ import (
 
 func TestReadBinaryFile(t *testing.T) {
 	// Create a temporary binary file using the Telegraf tool custom_builder to pass as a config
-	wd, err := os.Getwd()
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		err := os.Chdir(wd)
-		require.NoError(t, err)
-	})
-
-	err = os.Chdir("../")
-	require.NoError(t, err)
+	t.Chdir("..")
 	tmpdir := t.TempDir()
 	binaryFile := filepath.Join(tmpdir, "custom_builder")
 	cmd := exec.Command("go", "build", "-o", binaryFile, "./tools/custom_builder")
+
 	var outb, errb bytes.Buffer
 	cmd.Stdout = &outb
 	cmd.Stderr = &errb
-	err = cmd.Run()
+	require.NoErrorf(t, cmd.Run(), "stdout: %s, stderr: %s", outb.String(), errb.String())
 
-	require.NoError(t, err, fmt.Sprintf("stdout: %s, stderr: %s", outb.String(), errb.String()))
 	c := config.NewConfig()
-	err = c.LoadConfig(binaryFile)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "provided config is not a TOML file")
+	require.ErrorContains(t, c.LoadConfig(binaryFile), "provided config is not a TOML file")
 }
 
 func TestConfig_LoadSingleInputWithEnvVars(t *testing.T) {
 	c := config.NewConfig()
 	t.Setenv("MY_TEST_SERVER", "192.168.1.1")
 	t.Setenv("TEST_INTERVAL", "10s")
-	require.NoError(t, c.LoadConfig("./testdata/single_plugin_env_vars.toml"))
+	confFile := filepath.Join("testdata", "single_plugin_env_vars.toml")
+	require.NoError(t, c.LoadConfig(confFile))
 
 	input := inputs.Inputs["memcached"]().(*MockupInputPlugin)
 	input.Servers = []string{"192.168.1.1"}
@@ -98,6 +89,7 @@ func TestConfig_LoadSingleInputWithEnvVars(t *testing.T) {
 	require.NoError(t, filter.Compile())
 	inputConfig := &models.InputConfig{
 		Name:     "memcached",
+		Source:   confFile,
 		Filter:   filter,
 		Interval: 10 * time.Second,
 	}
@@ -113,7 +105,8 @@ func TestConfig_LoadSingleInputWithEnvVars(t *testing.T) {
 
 func TestConfig_LoadSingleInput(t *testing.T) {
 	c := config.NewConfig()
-	require.NoError(t, c.LoadConfig("./testdata/single_plugin.toml"))
+	confFile := filepath.Join("testdata", "single_plugin.toml")
+	require.NoError(t, c.LoadConfig(confFile))
 
 	input := inputs.Inputs["memcached"]().(*MockupInputPlugin)
 	input.Servers = []string{"localhost"}
@@ -139,6 +132,7 @@ func TestConfig_LoadSingleInput(t *testing.T) {
 	require.NoError(t, filter.Compile())
 	inputConfig := &models.InputConfig{
 		Name:     "memcached",
+		Source:   confFile,
 		Filter:   filter,
 		Interval: 5 * time.Second,
 	}
@@ -154,7 +148,8 @@ func TestConfig_LoadSingleInput(t *testing.T) {
 
 func TestConfig_LoadSingleInput_WithSeparators(t *testing.T) {
 	c := config.NewConfig()
-	require.NoError(t, c.LoadConfig("./testdata/single_plugin_with_separators.toml"))
+	confFile := filepath.Join("testdata", "single_plugin_with_separators.toml")
+	require.NoError(t, c.LoadConfig(confFile))
 
 	input := inputs.Inputs["memcached"]().(*MockupInputPlugin)
 	input.Servers = []string{"localhost"}
@@ -182,6 +177,7 @@ func TestConfig_LoadSingleInput_WithSeparators(t *testing.T) {
 	require.NoError(t, filter.Compile())
 	inputConfig := &models.InputConfig{
 		Name:     "memcached",
+		Source:   confFile,
 		Filter:   filter,
 		Interval: 5 * time.Second,
 	}
@@ -208,7 +204,8 @@ func TestConfig_LoadDirectory(t *testing.T) {
 	c := config.NewConfig()
 
 	files, err := config.WalkDirectory("./testdata/subconfig")
-	files = append([]string{"./testdata/single_plugin.toml"}, files...)
+	confFile := filepath.Join("testdata", "single_plugin.toml")
+	files = append([]string{confFile}, files...)
 	require.NoError(t, err)
 	require.NoError(t, c.LoadAll(files...))
 
@@ -240,6 +237,7 @@ func TestConfig_LoadDirectory(t *testing.T) {
 	require.NoError(t, filterMockup.Compile())
 	expectedConfigs[0] = &models.InputConfig{
 		Name:     "memcached",
+		Source:   confFile,
 		Filter:   filterMockup,
 		Interval: 5 * time.Second,
 	}
@@ -256,6 +254,7 @@ func TestConfig_LoadDirectory(t *testing.T) {
 	expectedPlugins[1].Command = "/usr/bin/myothercollector --foo=bar"
 	expectedConfigs[1] = &models.InputConfig{
 		Name:              "exec",
+		Source:            filepath.Join("testdata", "subconfig", "exec.conf"), // This is the source of the input
 		MeasurementSuffix: "_myothercollector",
 	}
 	expectedConfigs[1].Tags = make(map[string]string)
@@ -284,6 +283,7 @@ func TestConfig_LoadDirectory(t *testing.T) {
 	require.NoError(t, filterMemcached.Compile())
 	expectedConfigs[2] = &models.InputConfig{
 		Name:     "memcached",
+		Source:   filepath.Join("testdata", "subconfig", "memcached.conf"), // This is the source of the input
 		Filter:   filterMemcached,
 		Interval: 5 * time.Second,
 	}
@@ -291,7 +291,10 @@ func TestConfig_LoadDirectory(t *testing.T) {
 
 	expectedPlugins[3] = inputs.Inputs["procstat"]().(*MockupInputPlugin)
 	expectedPlugins[3].PidFile = "/var/run/grafana-server.pid"
-	expectedConfigs[3] = &models.InputConfig{Name: "procstat"}
+	expectedConfigs[3] = &models.InputConfig{
+		Name:   "procstat",
+		Source: filepath.Join("testdata", "subconfig", "procstat.conf"), // This is the source of the input
+	}
 	expectedConfigs[3].Tags = make(map[string]string)
 
 	// Check the generated plugins
@@ -384,62 +387,62 @@ func TestConfig_FieldNotDefined(t *testing.T) {
 		{
 			name:     "in input plugin without parser",
 			filename: "./testdata/invalid_field.toml",
-			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used. " +
-				"This is either a typo or this config option does not exist in this version.",
+			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used; " +
+				"this is either a typo or this config option does not exist in this version",
 		},
 		{
 			name:     "in input plugin with parser",
 			filename: "./testdata/invalid_field_with_parser.toml",
-			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used. " +
-				"This is either a typo or this config option does not exist in this version.",
+			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used; " +
+				"this is either a typo or this config option does not exist in this version",
 		},
 		{
 			name:     "in input plugin with parser func",
 			filename: "./testdata/invalid_field_with_parserfunc.toml",
-			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used. " +
-				"This is either a typo or this config option does not exist in this version.",
+			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used; " +
+				"this is either a typo or this config option does not exist in this version",
 		},
 		{
 			name:     "in parser of input plugin",
 			filename: "./testdata/invalid_field_in_parser_table.toml",
-			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used. " +
-				"This is either a typo or this config option does not exist in this version.",
+			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used; " +
+				"this is either a typo or this config option does not exist in this version",
 		},
 		{
 			name:     "in parser of input plugin with parser-func",
 			filename: "./testdata/invalid_field_in_parserfunc_table.toml",
-			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used. " +
-				"This is either a typo or this config option does not exist in this version.",
+			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used; " +
+				"this is either a typo or this config option does not exist in this version",
 		},
 		{
 			name:     "in processor plugin without parser",
 			filename: "./testdata/invalid_field_processor.toml",
-			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used. " +
-				"This is either a typo or this config option does not exist in this version.",
+			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used; " +
+				"this is either a typo or this config option does not exist in this version",
 		},
 		{
 			name:     "in processor plugin with parser",
 			filename: "./testdata/invalid_field_processor_with_parser.toml",
-			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used. " +
-				"This is either a typo or this config option does not exist in this version.",
+			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used; " +
+				"this is either a typo or this config option does not exist in this version",
 		},
 		{
 			name:     "in processor plugin with parser func",
 			filename: "./testdata/invalid_field_processor_with_parserfunc.toml",
-			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used. " +
-				"This is either a typo or this config option does not exist in this version.",
+			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used; " +
+				"this is either a typo or this config option does not exist in this version",
 		},
 		{
 			name:     "in parser of processor plugin",
 			filename: "./testdata/invalid_field_processor_in_parser_table.toml",
-			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used. " +
-				"This is either a typo or this config option does not exist in this version.",
+			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used; " +
+				"this is either a typo or this config option does not exist in this version",
 		},
 		{
 			name:     "in parser of processor plugin with parser-func",
 			filename: "./testdata/invalid_field_processor_in_parserfunc_table.toml",
-			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used. " +
-				"This is either a typo or this config option does not exist in this version.",
+			expected: "line 1: configuration specified the fields [\"not_a_field\"], but they were not used; " +
+				"this is either a typo or this config option does not exist in this version",
 		},
 	}
 
@@ -479,8 +482,6 @@ func TestConfig_InlineTables(t *testing.T) {
 }
 
 func TestConfig_SliceComment(t *testing.T) {
-	t.Skipf("Skipping until #3642 is resolved")
-
 	c := config.NewConfig()
 	require.NoError(t, c.LoadConfig("./testdata/slice_comment.toml"))
 	require.Len(t, c.Outputs, 1)
@@ -520,8 +521,11 @@ func TestConfig_AzureMonitorNamespacePrefix(t *testing.T) {
 func TestGetDefaultConfigPathFromEnvURL(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, err := w.Write([]byte("[agent]\ndebug = true"))
-		require.NoError(t, err)
+		if _, err := w.Write([]byte("[agent]\ndebug = true")); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			t.Error(err)
+			return
+		}
 	}))
 	defer ts.Close()
 
@@ -629,7 +633,6 @@ func TestConfig_SerializerInterfaceNewFormat(t *testing.T) {
 	require.NoError(t, c.LoadConfig("./testdata/serializers_new.toml"))
 	require.Len(t, c.Outputs, len(formats))
 
-	cfg := serializers.Config{}
 	override := map[string]struct {
 		param map[string]interface{}
 		mask  []string
@@ -637,20 +640,12 @@ func TestConfig_SerializerInterfaceNewFormat(t *testing.T) {
 
 	expected := make([]telegraf.Serializer, 0, len(formats))
 	for _, format := range formats {
-		formatCfg := &cfg
-		formatCfg.DataFormat = format
-
 		logger := logging.New("serializers", format, "test")
 
 		var serializer telegraf.Serializer
 		if creator, found := serializers.Serializers[format]; found {
 			t.Logf("new-style %q", format)
 			serializer = creator()
-		} else {
-			t.Logf("old-style %q", format)
-			var err error
-			serializer, err = serializers.NewSerializer(formatCfg)
-			require.NoErrorf(t, err, "No serializer for format %q", format)
 		}
 
 		if settings, found := override[format]; found {
@@ -671,98 +666,6 @@ func TestConfig_SerializerInterfaceNewFormat(t *testing.T) {
 	actual := make([]interface{}, 0)
 	for _, plugin := range c.Outputs {
 		output, ok := plugin.Output.(*MockupOutputPluginSerializerNew)
-		require.True(t, ok)
-		// Get the parser set with 'SetParser()'
-		if p, ok := output.Serializer.(*models.RunningSerializer); ok {
-			actual = append(actual, p.Serializer)
-		} else {
-			actual = append(actual, output.Serializer)
-		}
-	}
-	require.Len(t, actual, len(formats))
-
-	for i, format := range formats {
-		// Determine the underlying type of the serializer
-		stype := reflect.Indirect(reflect.ValueOf(expected[i])).Interface()
-		// Ignore all unexported fields and fields not relevant for functionality
-		options := []cmp.Option{
-			cmpopts.IgnoreUnexported(stype),
-			cmpopts.IgnoreUnexported(reflect.Indirect(reflect.ValueOf(serializers_prometheus.MetricTypes{})).Interface()),
-			cmpopts.IgnoreTypes(sync.Mutex{}, regexp.Regexp{}),
-			cmpopts.IgnoreInterfaces(struct{ telegraf.Logger }{}),
-		}
-		if settings, found := override[format]; found {
-			options = append(options, cmpopts.IgnoreFields(stype, settings.mask...))
-		}
-
-		// Do a manual comparison as require.EqualValues will also work on unexported fields
-		// that cannot be cleared or ignored.
-		diff := cmp.Diff(expected[i], actual[i], options...)
-		require.Emptyf(t, diff, "Difference in SetSerializer() for %q", format)
-	}
-}
-
-func TestConfig_SerializerInterfaceOldFormat(t *testing.T) {
-	formats := []string{
-		"carbon2",
-		"csv",
-		"graphite",
-		"influx",
-		"json",
-		"msgpack",
-		"nowmetric",
-		"prometheus",
-		"prometheusremotewrite",
-		"splunkmetric",
-		"wavefront",
-	}
-
-	c := config.NewConfig()
-	require.NoError(t, c.LoadConfig("./testdata/serializers_old.toml"))
-	require.Len(t, c.Outputs, len(formats))
-
-	cfg := serializers.Config{}
-	override := map[string]struct {
-		param map[string]interface{}
-		mask  []string
-	}{}
-
-	expected := make([]telegraf.Serializer, 0, len(formats))
-	for _, format := range formats {
-		formatCfg := &cfg
-		formatCfg.DataFormat = format
-
-		logger := logging.New("serializers", format, "test")
-
-		var serializer serializers.Serializer
-		if creator, found := serializers.Serializers[format]; found {
-			t.Logf("new-style %q", format)
-			serializer = creator()
-		} else {
-			t.Logf("old-style %q", format)
-			var err error
-			serializer, err = serializers.NewSerializer(formatCfg)
-			require.NoErrorf(t, err, "No serializer for format %q", format)
-		}
-
-		if settings, found := override[format]; found {
-			s := reflect.Indirect(reflect.ValueOf(serializer))
-			for key, value := range settings.param {
-				v := reflect.ValueOf(value)
-				s.FieldByName(key).Set(v)
-			}
-		}
-		models.SetLoggerOnPlugin(serializer, logger)
-		if s, ok := serializer.(telegraf.Initializer); ok {
-			require.NoError(t, s.Init())
-		}
-		expected = append(expected, serializer)
-	}
-	require.Len(t, expected, len(formats))
-
-	actual := make([]interface{}, 0)
-	for _, plugin := range c.Outputs {
-		output, ok := plugin.Output.(*MockupOutputPluginSerializerOld)
 		require.True(t, ok)
 		// Get the parser set with 'SetParser()'
 		if p, ok := output.Serializer.(*models.RunningSerializer); ok {
@@ -1000,7 +903,7 @@ func TestConfig_MultipleProcessorsOrder(t *testing.T) {
 			}
 			require.NoError(t, c.LoadAll(filenames...))
 
-			require.Equal(t, len(test.expectedOrder), len(c.Processors))
+			require.Len(t, c.Processors, len(test.expectedOrder))
 
 			var order []string
 			for _, p := range c.Processors {
@@ -1190,11 +1093,10 @@ func TestConfigPluginIDsSame(t *testing.T) {
 
 func TestPersisterInputStoreLoad(t *testing.T) {
 	// Reserve a temporary state file
-	file, err := os.CreateTemp("", "telegraf_state-*.json")
+	file, err := os.CreateTemp(t.TempDir(), "telegraf_state-*.json")
 	require.NoError(t, err)
 	filename := file.Name()
 	require.NoError(t, file.Close())
-	defer os.Remove(filename)
 
 	// Load the plugins
 	cstore := config.NewConfig()
@@ -1292,16 +1194,265 @@ func TestPersisterProcessorRegistration(t *testing.T) {
 	}
 }
 
+func TestConfigEnvVarsStrict(t *testing.T) {
+	tests := []struct {
+		name     string
+		file     string
+		envvars  map[string]string
+		expected *MockupInputPlugin
+	}{
+		{
+			name: "valid",
+			file: "envvar_valid.conf",
+			envvars: map[string]string{
+				"MY_TEST_SERVER": "192.168.1.1",
+			},
+			expected: &MockupInputPlugin{
+				Servers: []string{"192.168.1.1"},
+				Port:    8080,
+				Command: `Raw command which may or may not contain # in it
+# is unique`,
+			},
+		},
+		{
+			name: "valid multiline",
+			file: "envvar_valid_multiline.conf",
+			envvars: map[string]string{
+				"MY_TEST_SERVER": "192.168.1.1",
+				"COMMAND": `
+					Raw command potentially
+					with multiple
+					lines in it
+				`,
+			},
+			expected: &MockupInputPlugin{
+				Servers: []string{"192.168.1.1"},
+				Port:    8080,
+				Command: "    " + `
+					Raw command potentially
+					with multiple
+					lines in it
+				` + "\n  ",
+			},
+		},
+
+		{
+			name: "malicious envvar",
+			file: "envvar_malicious.conf",
+			envvars: map[string]string{
+				"PORT": "8080",
+				"PIDFILE": `a pid"
+
+			[[inputs.memcached]]
+			  command = "evil`,
+			},
+			expected: &MockupInputPlugin{
+				Servers: []string{"my.server.com"},
+				Port:    8080,
+				Command: `Raw command which may or may not contain # in it
+# is unique`,
+				PidFile: `a pid"
+
+			[[inputs.memcached]]
+			  command = "evil`,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config.NonStrictEnvVarHandling = false
+
+			// Export the environment variables
+			for k, v := range tt.envvars {
+				t.Setenv(k, v)
+			}
+
+			// Load the config
+			c := config.NewConfig()
+			confFile := filepath.Join("testdata", tt.file)
+			require.NoError(t, c.LoadConfig(confFile))
+
+			// Validate the loaded data
+			require.Len(t, c.Inputs, 1)
+			plugin, ok := c.Inputs[0].Input.(*MockupInputPlugin)
+			require.Truef(t, ok, "plugin is of wrong type %T", c.Inputs[0].Input)
+
+			// Ignore Log, Parser and ID
+			plugin.Log = nil
+			plugin.parser = nil
+			require.Equal(t, tt.expected, plugin)
+		})
+	}
+}
+
+func TestConfigEnvVarsStrictFailNonString(t *testing.T) {
+	config.NonStrictEnvVarHandling = false
+
+	envvars := map[string]string{
+		"MY_TEST_SERVER": "192.168.1.1",
+		"PORT":           "443",
+	}
+
+	// Export the environment variables
+	for k, v := range envvars {
+		t.Setenv(k, v)
+	}
+
+	// Load the config
+	c := config.NewConfig()
+	confFile := filepath.Join("testdata", "envvar_non_string.conf")
+	require.ErrorContains(t, c.LoadConfig(confFile), "invalid TOML syntax")
+}
+
+func TestConfigEnvVarsNonStrict(t *testing.T) {
+	tests := []struct {
+		name     string
+		file     string
+		envvars  map[string]string
+		expected *MockupInputPlugin
+	}{
+		{
+			name: "valid",
+			file: "envvar_valid.conf",
+			envvars: map[string]string{
+				"MY_TEST_SERVER": "192.168.1.1",
+			},
+			expected: &MockupInputPlugin{
+				Servers: []string{"192.168.1.1"},
+				Command: `Raw command which may or may not contain # in it
+# is unique`,
+				Port: 8080,
+			},
+		},
+		{
+			name: "non-string",
+			file: "envvar_non_string.conf",
+			envvars: map[string]string{
+				"MY_TEST_SERVER": "192.168.1.1",
+				"PORT":           "443",
+			},
+			expected: &MockupInputPlugin{
+				Servers: []string{"192.168.1.1"},
+				Port:    443,
+				Command: `Raw command which may or may not contain # in it
+# is unique`,
+			},
+		},
+		{
+			name: "valid multiline",
+			file: "envvar_valid_multiline.conf",
+			envvars: map[string]string{
+				"MY_TEST_SERVER": "192.168.1.1",
+				"COMMAND": `
+					Raw command potentially
+					with multiple
+					lines in it
+				`,
+			},
+			expected: &MockupInputPlugin{
+				Servers: []string{"192.168.1.1"},
+				Port:    8080,
+				Command: "    " + `
+					Raw command potentially
+					with multiple
+					lines in it
+				` + "\n  ",
+			},
+		},
+
+		{
+			name: "non-string multiline",
+			file: "envvar_non_string_multiline.conf",
+			envvars: map[string]string{
+				"MY_TEST_SERVER": "192.168.1.1",
+				"PORT":           "443",
+				"COMMAND": `
+					Raw command potentially
+					with multiple
+					lines in it
+				`,
+			},
+			expected: &MockupInputPlugin{
+				Servers: []string{"192.168.1.1"},
+				Port:    443,
+				Command: "    " + `
+					Raw command potentially
+					with multiple
+					lines in it
+				` + "\n  ",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config.NonStrictEnvVarHandling = true
+			t.Cleanup(func() {
+				config.NonStrictEnvVarHandling = false
+			})
+
+			// Export the environment variables
+			for k, v := range tt.envvars {
+				t.Setenv(k, v)
+			}
+
+			// Load the config
+			c := config.NewConfig()
+			confFile := filepath.Join("testdata", tt.file)
+			require.NoError(t, c.LoadConfig(confFile))
+
+			// Validate the loaded data
+			require.Len(t, c.Inputs, 1)
+			plugin, ok := c.Inputs[0].Input.(*MockupInputPlugin)
+			require.Truef(t, ok, "plugin is of wrong type %T", c.Inputs[0].Input)
+
+			// Ignore Log, Parser and ID
+			plugin.Log = nil
+			plugin.parser = nil
+			require.Equal(t, tt.expected, plugin)
+		})
+	}
+}
+
+func TestConfigEnvVarsNonStrictMalicious(t *testing.T) {
+	envvars := map[string]string{
+		"PORT": "8080",
+		"PIDFILE": `a pid"
+
+			[[inputs.memcached]]
+			  command = "evil`,
+	}
+
+	config.NonStrictEnvVarHandling = true
+	t.Cleanup(func() {
+		config.NonStrictEnvVarHandling = false
+	})
+
+	// Export the environment variables
+	for k, v := range envvars {
+		t.Setenv(k, v)
+	}
+
+	// Load the config
+	c := config.NewConfig()
+	confFile := filepath.Join("testdata", "envvar_malicious.conf")
+	require.NoError(t, c.LoadConfig(confFile))
+
+	// We expect too plugins due to malicious environment setting
+	require.Len(t, c.Inputs, 2)
+}
+
 // Mockup INPUT plugin for (new) parser testing to avoid cyclic dependencies
 type MockupInputPluginParserNew struct {
 	Parser     telegraf.Parser
 	ParserFunc telegraf.ParserFunc
 }
 
-func (m *MockupInputPluginParserNew) SampleConfig() string {
+func (*MockupInputPluginParserNew) SampleConfig() string {
 	return "Mockup old parser test plugin"
 }
-func (m *MockupInputPluginParserNew) Gather(_ telegraf.Accumulator) error {
+func (*MockupInputPluginParserNew) Gather(telegraf.Accumulator) error {
 	return nil
 }
 func (m *MockupInputPluginParserNew) SetParser(parser telegraf.Parser) {
@@ -1331,10 +1482,10 @@ type MockupInputPlugin struct {
 	parser telegraf.Parser
 }
 
-func (m *MockupInputPlugin) SampleConfig() string {
+func (*MockupInputPlugin) SampleConfig() string {
 	return "Mockup test input plugin"
 }
-func (m *MockupInputPlugin) Gather(_ telegraf.Accumulator) error {
+func (*MockupInputPlugin) Gather(telegraf.Accumulator) error {
 	return nil
 }
 func (m *MockupInputPlugin) SetParser(parser telegraf.Parser) {
@@ -1346,10 +1497,10 @@ type MockupInputPluginParserFunc struct {
 	parserFunc telegraf.ParserFunc
 }
 
-func (m *MockupInputPluginParserFunc) SampleConfig() string {
+func (*MockupInputPluginParserFunc) SampleConfig() string {
 	return "Mockup test input plugin"
 }
-func (m *MockupInputPluginParserFunc) Gather(_ telegraf.Accumulator) error {
+func (*MockupInputPluginParserFunc) Gather(telegraf.Accumulator) error {
 	return nil
 }
 func (m *MockupInputPluginParserFunc) SetParserFunc(pf telegraf.ParserFunc) {
@@ -1361,10 +1512,10 @@ type MockupInputPluginParserOnly struct {
 	parser telegraf.Parser
 }
 
-func (m *MockupInputPluginParserOnly) SampleConfig() string {
+func (*MockupInputPluginParserOnly) SampleConfig() string {
 	return "Mockup test input plugin"
 }
-func (m *MockupInputPluginParserOnly) Gather(_ telegraf.Accumulator) error {
+func (*MockupInputPluginParserOnly) Gather(telegraf.Accumulator) error {
 	return nil
 }
 func (m *MockupInputPluginParserOnly) SetParser(p telegraf.Parser) {
@@ -1377,18 +1528,18 @@ type MockupProcessorPluginParser struct {
 	ParserFunc telegraf.ParserFunc
 }
 
-func (m *MockupProcessorPluginParser) Start(_ telegraf.Accumulator) error {
+func (*MockupProcessorPluginParser) Start(telegraf.Accumulator) error {
 	return nil
 }
-func (m *MockupProcessorPluginParser) Stop() {
+func (*MockupProcessorPluginParser) Stop() {
 }
-func (m *MockupProcessorPluginParser) SampleConfig() string {
+func (*MockupProcessorPluginParser) SampleConfig() string {
 	return "Mockup test processor plugin with parser"
 }
-func (m *MockupProcessorPluginParser) Apply(_ ...telegraf.Metric) []telegraf.Metric {
+func (*MockupProcessorPluginParser) Apply(...telegraf.Metric) []telegraf.Metric {
 	return nil
 }
-func (m *MockupProcessorPluginParser) Add(_ telegraf.Metric, _ telegraf.Accumulator) error {
+func (*MockupProcessorPluginParser) Add(telegraf.Metric, telegraf.Accumulator) error {
 	return nil
 }
 func (m *MockupProcessorPluginParser) SetParser(parser telegraf.Parser) {
@@ -1404,15 +1555,10 @@ type MockupProcessorPlugin struct {
 	state  []uint64
 }
 
-func (m *MockupProcessorPlugin) Start(_ telegraf.Accumulator) error {
-	return nil
-}
-func (m *MockupProcessorPlugin) Stop() {
-}
-func (m *MockupProcessorPlugin) SampleConfig() string {
+func (*MockupProcessorPlugin) SampleConfig() string {
 	return "Mockup test processor plugin with parser"
 }
-func (m *MockupProcessorPlugin) Apply(in ...telegraf.Metric) []telegraf.Metric {
+func (*MockupProcessorPlugin) Apply(in ...telegraf.Metric) []telegraf.Metric {
 	out := make([]telegraf.Metric, 0, len(in))
 	for _, m := range in {
 		m.AddTag("processed", "yes")
@@ -1438,18 +1584,18 @@ type MockupProcessorPluginParserOnly struct {
 	Parser telegraf.Parser
 }
 
-func (m *MockupProcessorPluginParserOnly) Start(_ telegraf.Accumulator) error {
+func (*MockupProcessorPluginParserOnly) Start(telegraf.Accumulator) error {
 	return nil
 }
-func (m *MockupProcessorPluginParserOnly) Stop() {
+func (*MockupProcessorPluginParserOnly) Stop() {
 }
-func (m *MockupProcessorPluginParserOnly) SampleConfig() string {
+func (*MockupProcessorPluginParserOnly) SampleConfig() string {
 	return "Mockup test processor plugin with parser"
 }
-func (m *MockupProcessorPluginParserOnly) Apply(_ ...telegraf.Metric) []telegraf.Metric {
+func (*MockupProcessorPluginParserOnly) Apply(...telegraf.Metric) []telegraf.Metric {
 	return nil
 }
-func (m *MockupProcessorPluginParserOnly) Add(_ telegraf.Metric, _ telegraf.Accumulator) error {
+func (*MockupProcessorPluginParserOnly) Add(telegraf.Metric, telegraf.Accumulator) error {
 	return nil
 }
 func (m *MockupProcessorPluginParserOnly) SetParser(parser telegraf.Parser) {
@@ -1461,18 +1607,18 @@ type MockupProcessorPluginParserFunc struct {
 	Parser telegraf.ParserFunc
 }
 
-func (m *MockupProcessorPluginParserFunc) Start(_ telegraf.Accumulator) error {
+func (*MockupProcessorPluginParserFunc) Start(telegraf.Accumulator) error {
 	return nil
 }
-func (m *MockupProcessorPluginParserFunc) Stop() {
+func (*MockupProcessorPluginParserFunc) Stop() {
 }
-func (m *MockupProcessorPluginParserFunc) SampleConfig() string {
+func (*MockupProcessorPluginParserFunc) SampleConfig() string {
 	return "Mockup test processor plugin with parser"
 }
-func (m *MockupProcessorPluginParserFunc) Apply(_ ...telegraf.Metric) []telegraf.Metric {
+func (*MockupProcessorPluginParserFunc) Apply(...telegraf.Metric) []telegraf.Metric {
 	return nil
 }
-func (m *MockupProcessorPluginParserFunc) Add(_ telegraf.Metric, _ telegraf.Accumulator) error {
+func (*MockupProcessorPluginParserFunc) Add(telegraf.Metric, telegraf.Accumulator) error {
 	return nil
 }
 func (m *MockupProcessorPluginParserFunc) SetParserFunc(pf telegraf.ParserFunc) {
@@ -1489,37 +1635,16 @@ type MockupOutputPlugin struct {
 	tls.ClientConfig
 }
 
-func (m *MockupOutputPlugin) Connect() error {
+func (*MockupOutputPlugin) Connect() error {
 	return nil
 }
-func (m *MockupOutputPlugin) Close() error {
+func (*MockupOutputPlugin) Close() error {
 	return nil
 }
-func (m *MockupOutputPlugin) SampleConfig() string {
+func (*MockupOutputPlugin) SampleConfig() string {
 	return "Mockup test output plugin"
 }
-func (m *MockupOutputPlugin) Write(_ []telegraf.Metric) error {
-	return nil
-}
-
-// Mockup OUTPUT plugin for serializer testing to avoid cyclic dependencies
-type MockupOutputPluginSerializerOld struct {
-	Serializer serializers.Serializer
-}
-
-func (m *MockupOutputPluginSerializerOld) SetSerializer(s serializers.Serializer) {
-	m.Serializer = s
-}
-func (*MockupOutputPluginSerializerOld) Connect() error {
-	return nil
-}
-func (*MockupOutputPluginSerializerOld) Close() error {
-	return nil
-}
-func (*MockupOutputPluginSerializerOld) SampleConfig() string {
-	return "Mockup test output plugin"
-}
-func (*MockupOutputPluginSerializerOld) Write(_ []telegraf.Metric) error {
+func (*MockupOutputPlugin) Write([]telegraf.Metric) error {
 	return nil
 }
 
@@ -1575,7 +1700,6 @@ func (m *MockupStatePlugin) Init() error {
 	}
 	m.state = MockupState{
 		Name:     "mockup",
-		Bits:     []int{},
 		Modified: t0,
 	}
 
@@ -1596,11 +1720,11 @@ func (m *MockupStatePlugin) SetState(state interface{}) error {
 	return nil
 }
 
-func (m *MockupStatePlugin) SampleConfig() string {
+func (*MockupStatePlugin) SampleConfig() string {
 	return "Mockup test plugin"
 }
 
-func (m *MockupStatePlugin) Gather(_ telegraf.Accumulator) error {
+func (*MockupStatePlugin) Gather(telegraf.Accumulator) error {
 	return nil
 }
 
@@ -1661,8 +1785,5 @@ func init() {
 	})
 	outputs.Add("serializer_test_new", func() telegraf.Output {
 		return &MockupOutputPluginSerializerNew{}
-	})
-	outputs.Add("serializer_test_old", func() telegraf.Output {
-		return &MockupOutputPluginSerializerOld{}
 	})
 }

@@ -13,6 +13,7 @@ import (
 	"math/rand"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -31,12 +32,17 @@ var once sync.Once
 var (
 	ErrTimeout        = errors.New("command timed out")
 	ErrNotImplemented = errors.New("not implemented yet")
+
+	// Regexp for extracting the go version from runtime information
+	reGoVer = regexp.MustCompile(`go([^\s]+).*`)
 )
 
-// Set via LDFLAGS -X
+// Set via LDFLAGS -X. Version is the BKLite package version (keep it aligned
+// with build_version.txt). Upstream is the official Telegraf release and is
+// printed only by --upstream-version.
 var (
-	Version  = "unknown"
-	Upstream = "1.32.1"
+	Version  = "0.6.0"
+	Upstream = "1.36.4"
 	Branch   = ""
 	Commit   = ""
 )
@@ -67,8 +73,12 @@ func FormatUpstreamVersion() string {
 
 // ProductToken returns a tag for Telegraf that can be used in user agents.
 func ProductToken() string {
-	return fmt.Sprintf("Telegraf/%s Go/%s",
-		Version, strings.TrimPrefix(runtime.Version(), "go"))
+	gover := strings.TrimPrefix(runtime.Version(), "go")
+	if g := reGoVer.FindStringSubmatch(runtime.Version()); len(g) == 2 {
+		gover = g[1]
+	}
+
+	return fmt.Sprintf("Telegraf/%s Go/%s", Version, gover)
 }
 
 // ReadLines reads contents from a file and splits them by new lines.
@@ -109,8 +119,15 @@ func SnakeCase(in string) string {
 
 	var out []rune
 	for i := 0; i < length; i++ {
-		if i > 0 && unicode.IsUpper(runes[i]) && ((i+1 < length && unicode.IsLower(runes[i+1])) || unicode.IsLower(runes[i-1])) {
-			out = append(out, '_')
+		if i > 0 && unicode.IsUpper(runes[i]) {
+			prevLower := unicode.IsLower(runes[i-1])
+			nextLower := i+1 < length && unicode.IsLower(runes[i+1])
+			// Special case for plural acronyms
+			nextPlural := i+1 < length && runes[i+1] == 's'
+
+			if prevLower || (nextLower && !nextPlural) {
+				out = append(out, '_')
+			}
 		}
 		out = append(out, unicode.ToLower(runes[i]))
 	}
@@ -356,7 +373,7 @@ func sanitizeTimestamp(timestamp string, decimalSeparator []string) string {
 }
 
 // parseTime parses a string timestamp according to the format string.
-func parseTime(format string, timestamp string, location *time.Location) (time.Time, error) {
+func parseTime(format, timestamp string, location *time.Location) (time.Time, error) {
 	loc := location
 	if loc == nil {
 		loc = time.UTC

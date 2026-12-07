@@ -2,14 +2,13 @@ package zipkin
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
 
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/testutil"
@@ -627,9 +626,8 @@ func TestZipkinPlugin(t *testing.T) {
 			for _, m := range mockAcc.Metrics {
 				got = append(got, *m)
 			}
-			if !cmp.Equal(tt.want, got) {
-				t.Fatalf("Got != Want\n %s", cmp.Diff(tt.want, got))
-			}
+
+			require.Equal(t, tt.want, got)
 		})
 	}
 	mockAcc.ClearMetrics()
@@ -646,18 +644,18 @@ func postThriftData(datafile, address, contentType string) error {
 		return fmt.Errorf("could not read from data file %s", datafile)
 	}
 
-	req, err := http.NewRequest("POST", fmt.Sprintf("http://%s/api/v1/spans", address), bytes.NewReader(dat))
+	endpoint := fmt.Sprintf("http://%s/api/v1/spans", address)
+	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(dat))
 	if err != nil {
-		return errors.New("HTTP request creation failed")
+		return fmt.Errorf("unable to create new POST request for %q: %w", endpoint, err)
 	}
 
 	req.Header.Set("Content-Type", contentType)
 	client := &http.Client{}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("HTTP POST request to zipkin endpoint %q failed: %w", address, err)
+		return fmt.Errorf("error while making HTTP POST request to zipkin endpoint %q: %w", endpoint, err)
 	}
-
 	defer resp.Body.Close()
 
 	return nil

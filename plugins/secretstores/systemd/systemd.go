@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/coreos/go-systemd/v22/dbus"
+
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/plugins/secretstores"
 )
@@ -36,7 +37,6 @@ func (*Systemd) SampleConfig() string {
 	return sampleConfig
 }
 
-// Init initializes all internals of the secret-store
 func (s *Systemd) Init() error {
 	version, err := getSystemdVersion()
 	if err != nil {
@@ -101,11 +101,10 @@ func (s *Systemd) List() ([]string, error) {
 	return secrets, nil
 }
 
-func (s *Systemd) Set(_, _ string) error {
+func (*Systemd) Set(_, _ string) error {
 	return errors.New("secret-store does not support creating secrets")
 }
 
-// GetResolver returns a function to resolve the given key.
 func (s *Systemd) GetResolver(key string) (telegraf.ResolveFunc, error) {
 	resolver := func() ([]byte, bool, error) {
 		s, err := s.Get(key)
@@ -127,10 +126,11 @@ func getSystemdMajorVersion() (int, error) {
 		return 0, err
 	}
 	fullVersion = strings.Trim(fullVersion, "\"")
-	return strconv.Atoi(strings.SplitN(fullVersion, ".", 2)[0])
+	major, _, _ := strings.Cut(fullVersion, ".")
+	major, _, _ = strings.Cut(major, "-")
+	return strconv.Atoi(major)
 }
 
-// Register the secret-store on load.
 func init() {
 	secretstores.Add("systemd", func(_ string) telegraf.SecretStore {
 		return &Systemd{Prefix: "telegraf."}

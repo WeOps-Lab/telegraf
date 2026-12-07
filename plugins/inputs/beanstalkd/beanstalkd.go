@@ -8,7 +8,7 @@ import (
 	"net/textproto"
 	"sync"
 
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/plugins/inputs"
@@ -165,8 +165,7 @@ func (b *Beanstalkd) gatherTubeStats(connection *textproto.Conn, tube string, ac
 }
 
 func runQuery(connection *textproto.Conn, cmd string, result interface{}) error {
-	//nolint:govet // Keep dynamic command as the passed string is constant
-	requestID, err := connection.Cmd(cmd)
+	requestID, err := connection.Cmd("%s", cmd)
 	if err != nil {
 		return err
 	}

@@ -281,8 +281,6 @@ func TestTemplateManagementEmptyTemplateIntegration(t *testing.T) {
 		fmt.Sprintf("http://%s:%s", container.Address, container.Ports[servicePort]),
 	}
 
-	ctx := context.Background()
-
 	e := &Elasticsearch{
 		URLs:              urls,
 		IndexName:         "test-%Y.%m.%d",
@@ -294,7 +292,7 @@ func TestTemplateManagementEmptyTemplateIntegration(t *testing.T) {
 		Log:               testutil.Logger{},
 	}
 
-	err := e.manageTemplate(ctx)
+	err := e.manageTemplate(t.Context())
 	require.Error(t, err)
 }
 
@@ -322,7 +320,7 @@ func TestUseOpTypeCreate(t *testing.T) {
 		Log:               testutil.Logger{},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(e.Timeout))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(e.Timeout))
 	defer cancel()
 
 	metrics := []telegraf.Metric{
@@ -365,7 +363,7 @@ func TestTemplateManagementIntegration(t *testing.T) {
 		Log:               testutil.Logger{},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(e.Timeout))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(e.Timeout))
 	defer cancel()
 
 	err := e.Connect()
@@ -403,56 +401,51 @@ func TestTemplateInvalidIndexPatternIntegration(t *testing.T) {
 }
 
 func TestGetTagKeys(t *testing.T) {
-	e := &Elasticsearch{
-		DefaultTagValue: "none",
-		Log:             testutil.Logger{},
-	}
-
 	tests := []struct {
 		IndexName         string
 		ExpectedIndexName string
 		ExpectedTagKeys   []string
 	}{
 		{
-			"indexname",
-			"indexname",
-			[]string{},
+			IndexName:         "indexname",
+			ExpectedIndexName: "indexname",
+			ExpectedTagKeys:   make([]string, 0),
 		}, {
-			"indexname-%Y",
-			"indexname-%Y",
-			[]string{},
+			IndexName:         "indexname-%Y",
+			ExpectedIndexName: "indexname-%Y",
+			ExpectedTagKeys:   make([]string, 0),
 		}, {
-			"indexname-%Y-%m",
-			"indexname-%Y-%m",
-			[]string{},
+			IndexName:         "indexname-%Y-%m",
+			ExpectedIndexName: "indexname-%Y-%m",
+			ExpectedTagKeys:   make([]string, 0),
 		}, {
-			"indexname-%Y-%m-%d",
-			"indexname-%Y-%m-%d",
-			[]string{},
+			IndexName:         "indexname-%Y-%m-%d",
+			ExpectedIndexName: "indexname-%Y-%m-%d",
+			ExpectedTagKeys:   make([]string, 0),
 		}, {
-			"indexname-%Y-%m-%d-%H",
-			"indexname-%Y-%m-%d-%H",
-			[]string{},
+			IndexName:         "indexname-%Y-%m-%d-%H",
+			ExpectedIndexName: "indexname-%Y-%m-%d-%H",
+			ExpectedTagKeys:   make([]string, 0),
 		}, {
-			"indexname-%y-%m",
-			"indexname-%y-%m",
-			[]string{},
+			IndexName:         "indexname-%y-%m",
+			ExpectedIndexName: "indexname-%y-%m",
+			ExpectedTagKeys:   make([]string, 0),
 		}, {
-			"indexname-{{tag1}}-%y-%m",
-			"indexname-%s-%y-%m",
-			[]string{"tag1"},
+			IndexName:         "indexname-{{tag1}}-%y-%m",
+			ExpectedIndexName: "indexname-%s-%y-%m",
+			ExpectedTagKeys:   []string{"tag1"},
 		}, {
-			"indexname-{{tag1}}-{{tag2}}-%y-%m",
-			"indexname-%s-%s-%y-%m",
-			[]string{"tag1", "tag2"},
+			IndexName:         "indexname-{{tag1}}-{{tag2}}-%y-%m",
+			ExpectedIndexName: "indexname-%s-%s-%y-%m",
+			ExpectedTagKeys:   []string{"tag1", "tag2"},
 		}, {
-			"indexname-{{tag1}}-{{tag2}}-{{tag3}}-%y-%m",
-			"indexname-%s-%s-%s-%y-%m",
-			[]string{"tag1", "tag2", "tag3"},
+			IndexName:         "indexname-{{tag1}}-{{tag2}}-{{tag3}}-%y-%m",
+			ExpectedIndexName: "indexname-%s-%s-%s-%y-%m",
+			ExpectedTagKeys:   []string{"tag1", "tag2", "tag3"},
 		},
 	}
 	for _, test := range tests {
-		indexName, tagKeys := e.GetTagKeys(test.IndexName)
+		indexName, tagKeys := GetTagKeys(test.IndexName)
 		if indexName != test.ExpectedIndexName {
 			t.Errorf("Expected indexname %s, got %s\n", test.ExpectedIndexName, indexName)
 		}
@@ -476,74 +469,67 @@ func TestGetIndexName(t *testing.T) {
 		Expected  string
 	}{
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{},
-			"indexname",
-			"indexname",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			IndexName: "indexname",
+			Expected:  "indexname",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{},
-			"indexname-%Y",
-			"indexname-2014",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			IndexName: "indexname-%Y",
+			Expected:  "indexname-2014",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{},
-			"indexname-%Y-%m",
-			"indexname-2014-12",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			IndexName: "indexname-%Y-%m",
+			Expected:  "indexname-2014-12",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{},
-			"indexname-%Y-%m-%d",
-			"indexname-2014-12-01",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			IndexName: "indexname-%Y-%m-%d",
+			Expected:  "indexname-2014-12-01",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{},
-			"indexname-%Y-%m-%d-%H",
-			"indexname-2014-12-01-23",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			IndexName: "indexname-%Y-%m-%d-%H",
+			Expected:  "indexname-2014-12-01-23",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{},
-			"indexname-%y-%m",
-			"indexname-14-12",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			IndexName: "indexname-%y-%m",
+			Expected:  "indexname-14-12",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{},
-			"indexname-%Y-%V",
-			"indexname-2014-49",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			IndexName: "indexname-%Y-%V",
+			Expected:  "indexname-2014-49",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{"tag1"},
-			"indexname-%s-%y-%m",
-			"indexname-value1-14-12",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			TagKeys:   []string{"tag1"},
+			IndexName: "indexname-%s-%y-%m",
+			Expected:  "indexname-value1-14-12",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{"tag1", "tag2"},
-			"indexname-%s-%s-%y-%m",
-			"indexname-value1-value2-14-12",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			TagKeys:   []string{"tag1", "tag2"},
+			IndexName: "indexname-%s-%s-%y-%m",
+			Expected:  "indexname-value1-value2-14-12",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{"tag1", "tag2", "tag3"},
-			"indexname-%s-%s-%s-%y-%m",
-			"indexname-value1-value2-none-14-12",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			TagKeys:   []string{"tag1", "tag2", "tag3"},
+			IndexName: "indexname-%s-%s-%s-%y-%m",
+			Expected:  "indexname-value1-value2-none-14-12",
 		},
 	}
 	for _, test := range tests {
@@ -560,7 +546,7 @@ func TestGetPipelineName(t *testing.T) {
 		DefaultPipeline: "myDefaultPipeline",
 		Log:             testutil.Logger{},
 	}
-	e.pipelineName, e.pipelineTagKeys = e.GetTagKeys(e.UsePipeline)
+	e.pipelineName, e.pipelineTagKeys = GetTagKeys(e.UsePipeline)
 
 	tests := []struct {
 		EventTime       time.Time
@@ -569,28 +555,24 @@ func TestGetPipelineName(t *testing.T) {
 		Expected        string
 	}{
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{},
-			"myDefaultPipeline",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			Expected:  "myDefaultPipeline",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{},
-			"myDefaultPipeline",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			Expected:  "myDefaultPipeline",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "es-pipeline": "myOtherPipeline"},
-			[]string{},
-			"myOtherPipeline",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "es-pipeline": "myOtherPipeline"},
+			Expected:  "myOtherPipeline",
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "es-pipeline": "pipeline2"},
-			[]string{},
-			"pipeline2",
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "es-pipeline": "pipeline2"},
+			Expected:  "pipeline2",
 		},
 	}
 	for _, test := range tests {
@@ -602,11 +584,11 @@ func TestGetPipelineName(t *testing.T) {
 	e = &Elasticsearch{
 		Log: testutil.Logger{},
 	}
-	e.pipelineName, e.pipelineTagKeys = e.GetTagKeys(e.UsePipeline)
+	e.pipelineName, e.pipelineTagKeys = GetTagKeys(e.UsePipeline)
 
 	for _, test := range tests {
 		pipelineName := e.getPipelineName(e.pipelineName, e.pipelineTagKeys, test.Tags)
-		require.Equal(t, "", pipelineName)
+		require.Empty(t, pipelineName)
 	}
 }
 
@@ -619,70 +601,59 @@ func TestPipelineConfigs(t *testing.T) {
 		Elastic         *Elasticsearch
 	}{
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{},
-			"",
-			&Elasticsearch{
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			Elastic: &Elasticsearch{
 				Log: testutil.Logger{},
 			},
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "tag2": "value2"},
-			[]string{},
-			"",
-			&Elasticsearch{
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "tag2": "value2"},
+			Elastic: &Elasticsearch{
 				DefaultPipeline: "myDefaultPipeline",
 				Log:             testutil.Logger{},
 			},
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "es-pipeline": "myOtherPipeline"},
-			[]string{},
-			"myDefaultPipeline",
-			&Elasticsearch{
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "es-pipeline": "myOtherPipeline"},
+			Expected:  "myDefaultPipeline",
+			Elastic: &Elasticsearch{
 				UsePipeline: "myDefaultPipeline",
 				Log:         testutil.Logger{},
 			},
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "es-pipeline": "pipeline2"},
-			[]string{},
-			"",
-			&Elasticsearch{
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "es-pipeline": "pipeline2"},
+			Elastic: &Elasticsearch{
 				DefaultPipeline: "myDefaultPipeline",
 				Log:             testutil.Logger{},
 			},
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "es-pipeline": "pipeline2"},
-			[]string{},
-			"pipeline2",
-			&Elasticsearch{
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "es-pipeline": "pipeline2"},
+			Expected:  "pipeline2",
+			Elastic: &Elasticsearch{
 				UsePipeline: "{{es-pipeline}}",
 				Log:         testutil.Logger{},
 			},
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1", "es-pipeline": "pipeline2"},
-			[]string{},
-			"value1-pipeline2",
-			&Elasticsearch{
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1", "es-pipeline": "pipeline2"},
+			Expected:  "value1-pipeline2",
+			Elastic: &Elasticsearch{
 				UsePipeline: "{{tag1}}-{{es-pipeline}}",
 				Log:         testutil.Logger{},
 			},
 		},
 		{
-			time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
-			map[string]string{"tag1": "value1"},
-			[]string{},
-			"",
-			&Elasticsearch{
+			EventTime: time.Date(2014, 12, 01, 23, 30, 00, 00, time.UTC),
+			Tags:      map[string]string{"tag1": "value1"},
+			Elastic: &Elasticsearch{
 				UsePipeline: "{{es-pipeline}}",
 				Log:         testutil.Logger{},
 			},
@@ -691,7 +662,7 @@ func TestPipelineConfigs(t *testing.T) {
 
 	for _, test := range tests {
 		e := test.Elastic
-		e.pipelineName, e.pipelineTagKeys = e.GetTagKeys(e.UsePipeline)
+		e.pipelineName, e.pipelineTagKeys = GetTagKeys(e.UsePipeline)
 		pipelineName := e.getPipelineName(e.pipelineName, e.pipelineTagKeys, test.Tags)
 		require.Equal(t, test.Expected, pipelineName)
 	}
@@ -701,14 +672,27 @@ func TestRequestHeaderWhenGzipIsEnabled(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/_bulk":
-			require.Equal(t, "gzip", r.Header.Get("Content-Encoding"))
-			require.Equal(t, "gzip", r.Header.Get("Accept-Encoding"))
-			_, err := w.Write([]byte("{}"))
-			require.NoError(t, err)
+			if contentHeader := r.Header.Get("Content-Encoding"); contentHeader != "gzip" {
+				w.WriteHeader(http.StatusInternalServerError)
+				t.Errorf("Not equal, expected: %q, actual: %q", "gzip", contentHeader)
+				return
+			}
+			if acceptHeader := r.Header.Get("Accept-Encoding"); acceptHeader != "gzip" {
+				w.WriteHeader(http.StatusInternalServerError)
+				t.Errorf("Not equal, expected: %q, actual: %q", "gzip", acceptHeader)
+				return
+			}
+
+			if _, err := w.Write([]byte("{}")); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				t.Error(err)
+			}
 			return
 		default:
-			_, err := w.Write([]byte(`{"version": {"number": "7.8"}}`))
-			require.NoError(t, err)
+			if _, err := w.Write([]byte(`{"version": {"number": "7.8"}}`)); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				t.Error(err)
+			}
 			return
 		}
 	}))
@@ -736,13 +720,21 @@ func TestRequestHeaderWhenGzipIsDisabled(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/_bulk":
-			require.NotEqual(t, "gzip", r.Header.Get("Content-Encoding"))
-			_, err := w.Write([]byte("{}"))
-			require.NoError(t, err)
+			if contentHeader := r.Header.Get("Content-Encoding"); contentHeader == "gzip" {
+				w.WriteHeader(http.StatusInternalServerError)
+				t.Errorf("Not equal, expected: %q, actual: %q", "gzip", contentHeader)
+				return
+			}
+			if _, err := w.Write([]byte("{}")); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				t.Error(err)
+			}
 			return
 		default:
-			_, err := w.Write([]byte(`{"version": {"number": "7.8"}}`))
-			require.NoError(t, err)
+			if _, err := w.Write([]byte(`{"version": {"number": "7.8"}}`)); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				t.Error(err)
+			}
 			return
 		}
 	}))
@@ -770,13 +762,21 @@ func TestAuthorizationHeaderWhenBearerTokenIsPresent(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/_bulk":
-			require.Equal(t, "Bearer 0123456789abcdef", r.Header.Get("Authorization"))
-			_, err := w.Write([]byte("{}"))
-			require.NoError(t, err)
+			if authHeader := r.Header.Get("Authorization"); authHeader != "Bearer 0123456789abcdef" {
+				w.WriteHeader(http.StatusInternalServerError)
+				t.Errorf("Not equal, expected: %q, actual: %q", "Bearer 0123456789abcdef", authHeader)
+				return
+			}
+			if _, err := w.Write([]byte("{}")); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				t.Error(err)
+			}
 			return
 		default:
-			_, err := w.Write([]byte(`{"version": {"number": "7.8"}}`))
-			require.NoError(t, err)
+			if _, err := w.Write([]byte(`{"version": {"number": "7.8"}}`)); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				t.Error(err)
+			}
 			return
 		}
 	}))
@@ -839,6 +839,138 @@ func TestDifferentIndexSettings(t *testing.T) {
 	require.Equal(t, "20s", index["refresh_interval"])
 	require.InDelta(t, float64(1000), index["mapping.total_fields.limit"], testutil.DefaultDelta)
 	require.Equal(t, "best_compression", index["codec"])
+}
+
+func TestProcessHeaders(t *testing.T) {
+	tests := []struct {
+		name           string
+		headers        map[string]interface{}
+		expectedResult map[string][]string
+		description    string
+	}{
+		{
+			name:           "nil and empty headers",
+			headers:        nil,
+			expectedResult: map[string][]string{},
+			description:    "Nil headers should return empty http.Header",
+		},
+		{
+			name:           "empty headers map",
+			headers:        map[string]interface{}{},
+			expectedResult: map[string][]string{},
+			description:    "Empty headers map should return empty http.Header",
+		},
+		{
+			name: "single strings - basic and with commas (deprecated behavior)",
+			headers: map[string]interface{}{
+				"Content-Type":        "application/json",
+				"Authorization":       "Bearer token123",
+				"VL-Stream-Fields":    "tag.Source,tag.Channel,tag.EventID",
+				"VL-Msg-Field":        "win_eventlog.Message",
+				"CSV-Data":            "col1,col2,col3,col4",
+				"Content-Disposition": `attachment; filename="file,with,commas.csv"`,
+				"X-Special-Chars":     "value with spaces, commas, and \"quotes\"",
+				"X-Unicode":           "测试值",
+				"X-JSON-Like":         `{"key": "value", "array": [1,2,3]}`,
+			},
+			expectedResult: map[string][]string{
+				"Content-Type":        {"application/json"},
+				"Authorization":       {"Bearer token123"},
+				"Vl-Stream-Fields":    {"tag.Source", "tag.Channel", "tag.EventID"}, // Split on commas
+				"Vl-Msg-Field":        {"win_eventlog.Message"},
+				"Csv-Data":            {"col1", "col2", "col3", "col4"},                      // Split on commas
+				"Content-Disposition": {`attachment; filename="file`, `with`, `commas.csv"`}, // Split on commas
+				"X-Special-Chars":     {"value with spaces", "commas", `and "quotes"`},       // Split on commas
+				"X-Unicode":           {"测试值"},
+				"X-Json-Like":         {`{"key": "value"`, `"array": [1`, `2`, `3]}`}, // Split on commas
+			},
+			description: "Single string values are split on commas (deprecated behavior with warnings)",
+		},
+		{
+			name: "string arrays - basic and with whitespace",
+			headers: map[string]interface{}{
+				"Accept":        []interface{}{"application/json", "application/xml", "text/plain"},
+				"Cache-Control": []interface{}{"no-cache", "must-revalidate"},
+				"X-Debug-Tags":  []interface{}{"performance", "security", "monitoring"},
+				"X-With-Spaces": []interface{}{" application/json ", "  application/xml  ", "text/plain"},
+				"X-Empty-Array": make([]interface{}, 0),
+			},
+			expectedResult: map[string][]string{
+				"Accept":        {"application/json", "application/xml", "text/plain"},
+				"Cache-Control": {"no-cache", "must-revalidate"},
+				"X-Debug-Tags":  {"performance", "security", "monitoring"},
+				"X-With-Spaces": {"application/json", "application/xml", "text/plain"}, // Trimmed
+				// X-Empty-Array is not included - empty arrays don't create headers
+			},
+			description: "Interface arrays should create multiple header values with whitespace trimmed, empty arrays ignored",
+		},
+		{
+			name: "interface arrays - TOML parsing and mixed types",
+			headers: map[string]interface{}{
+				"X-Forwarded-For":   []interface{}{"192.168.1.1", "10.0.0.1", "172.16.0.1"},
+				"X-Mixed-Types":     []interface{}{"string-value", 123, true, "another-string"},
+				"X-Empty-Interface": make([]interface{}, 0),
+			},
+			expectedResult: map[string][]string{
+				"X-Forwarded-For": {"192.168.1.1", "10.0.0.1", "172.16.0.1"},
+				"X-Mixed-Types":   {"string-value", "another-string"}, // Only strings processed
+				// X-Empty-Interface is not included - empty arrays don't create headers
+			},
+			description: "Interface arrays should convert strings and log errors for non-string types, empty arrays ignored",
+		},
+		{
+			name: "invalid types",
+			headers: map[string]interface{}{
+				"X-Numeric": 123,
+				"X-Boolean": true,
+				"X-Float":   45.67,
+				"X-Nil":     nil,
+			},
+			expectedResult: map[string][]string{
+				// All invalid types should be rejected and logged as errors
+			},
+			description: "Invalid types should be rejected with error logging",
+		},
+		{
+			name: "comprehensive mixed scenario",
+			headers: map[string]interface{}{
+				// VictoriaLogs use case - strings with commas (deprecated behavior)
+				"VL-Stream-Fields": "tag.Source,tag.Channel,tag.EventID",
+				"VL-Time-Field":    "@timestamp",
+				"Authorization":    "Bearer token123",
+				"Accept":           []interface{}{"application/json", "text/plain"},
+				"X-Debug-Tags":     []interface{}{"performance", "security"},
+				"X-IPs":            []interface{}{"1.1.1.1", "2.2.2.2"},
+				"X-Empty-String":   "",
+				"X-Empty-Array":    make([]interface{}, 0),
+			},
+			expectedResult: map[string][]string{
+				"Vl-Stream-Fields": {"tag.Source", "tag.Channel", "tag.EventID"}, // Split on commas (deprecated)
+				"Vl-Time-Field":    {"@timestamp"},
+				"Authorization":    {"Bearer token123"},
+				"Accept":           {"application/json", "text/plain"},
+				"X-Debug-Tags":     {"performance", "security"},
+				"X-Ips":            {"1.1.1.1", "2.2.2.2"},
+				"X-Empty-String":   {""},
+				// X-Empty-Array is not included - empty arrays don't create headers
+			},
+			description: "Mixed header types work correctly with comma-splitting for strings (deprecated behavior)",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := &Elasticsearch{
+				Headers: tt.headers,
+				Log:     testutil.Logger{},
+			}
+
+			result := e.processHeaders()
+			resultMap := map[string][]string(result)
+
+			require.Equal(t, tt.expectedResult, resultMap, tt.description)
+		})
+	}
 }
 
 type esTemplate struct {

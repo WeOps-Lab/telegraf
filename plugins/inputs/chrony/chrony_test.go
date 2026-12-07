@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -762,7 +763,7 @@ func (s *Server) serve(t *testing.T) {
 		var header fbchrony.RequestHead
 		data := bytes.NewBuffer(buf)
 		if err := binary.Read(data, binary.BigEndian, &header); err != nil {
-			t.Logf("mock server: reading request header failed: %v", err)
+			t.Errorf("mock server: reading request header failed: %v", err)
 			return
 		}
 		seqno := header.Sequence + 1
@@ -772,58 +773,79 @@ func (s *Server) serve(t *testing.T) {
 		case 14: // sources
 			_, err := s.conn.WriteTo(s.encodeSourcesReply(seqno), addr)
 			if err != nil {
-				t.Logf("mock server [sources]: writing reply failed: %v", err)
+				t.Errorf("mock server [sources]: writing reply failed: %v", err)
 			} else {
 				t.Log("mock server [sources]: successfully wrote reply")
 			}
 		case 15: // source data
 			var idx int32
-			require.NoError(t, binary.Read(data, binary.BigEndian, &idx))
+			if err = binary.Read(data, binary.BigEndian, &idx); err != nil {
+				t.Error(err)
+				return
+			}
 			_, err = s.conn.WriteTo(s.encodeSourceDataReply(seqno, idx), addr)
 			if err != nil {
-				t.Logf("mock server [source data]: writing reply failed: %v", err)
+				t.Errorf("mock server [source data]: writing reply failed: %v", err)
 			} else {
 				t.Log("mock server [source data]: successfully wrote reply")
 			}
 		case 33: // tracking
 			_, err := s.conn.WriteTo(s.encodeTrackingReply(seqno), addr)
 			if err != nil {
-				t.Logf("mock server [tracking]: writing reply failed: %v", err)
+				t.Errorf("mock server [tracking]: writing reply failed: %v", err)
 			} else {
 				t.Log("mock server [tracking]: successfully wrote reply")
 			}
 		case 34: // source stats
 			var idx int32
-			require.NoError(t, binary.Read(data, binary.BigEndian, &idx))
+			if err = binary.Read(data, binary.BigEndian, &idx); err != nil {
+				t.Error(err)
+				return
+			}
 			_, err = s.conn.WriteTo(s.encodeSourceStatsReply(seqno, idx), addr)
 			if err != nil {
-				t.Logf("mock server [source stats]: writing reply failed: %v", err)
+				t.Errorf("mock server [source stats]: writing reply failed: %v", err)
 			} else {
 				t.Log("mock server [source stats]: successfully wrote reply")
 			}
 		case 44: // activity
-			_, err := s.conn.WriteTo(s.encodeActivityReply(seqno, t), addr)
+			payload, err := s.encodeActivityReply(seqno)
 			if err != nil {
-				t.Logf("mock server [activity]: writing reply failed: %v", err)
+				t.Error(err)
+				return
+			}
+
+			_, err = s.conn.WriteTo(payload, addr)
+			if err != nil {
+				t.Errorf("mock server [activity]: writing reply failed: %v", err)
 			} else {
 				t.Log("mock server [activity]: successfully wrote reply")
 			}
 		case 54: // server stats
-			_, err := s.conn.WriteTo(s.encodeServerStatsReply(seqno, t), addr)
+			payload, err := s.encodeServerStatsReply(seqno)
 			if err != nil {
-				t.Logf("mock server [serverstats]: writing reply failed: %v", err)
+				t.Error(err)
+				return
+			}
+
+			_, err = s.conn.WriteTo(payload, addr)
+			if err != nil {
+				t.Errorf("mock server [serverstats]: writing reply failed: %v", err)
 			} else {
 				t.Log("mock server [serverstats]: successfully wrote reply")
 			}
 		case 65: // source name
 			buf := make([]byte, 20)
 			_, err := data.Read(buf)
-			require.NoError(t, err)
+			if err != nil {
+				t.Error(err)
+				return
+			}
 			ip := decodeIP(buf)
 			t.Logf("mock server [source name]: resolving %v", ip)
 			_, err = s.conn.WriteTo(s.encodeSourceNameReply(seqno, ip), addr)
 			if err != nil {
-				t.Logf("mock server [source name]: writing reply failed: %v", err)
+				t.Errorf("mock server [source name]: writing reply failed: %v", err)
 			} else {
 				t.Log("mock server [source name]: successfully wrote reply")
 			}
@@ -833,15 +855,17 @@ func (s *Server) serve(t *testing.T) {
 	}
 }
 
-func (s *Server) encodeActivityReply(sequence uint32, t *testing.T) []byte {
+func (s *Server) encodeActivityReply(sequence uint32) ([]byte, error) {
 	// Encode the header
 	buf := encodeHeader(44, 12, 0, sequence) // activity request
 
 	// Encode data
 	b := bytes.NewBuffer(buf)
-	require.NoError(t, binary.Write(b, binary.BigEndian, s.ActivityInfo))
+	if err := binary.Write(b, binary.BigEndian, s.ActivityInfo); err != nil {
+		return nil, err
+	}
 
-	return b.Bytes()
+	return b.Bytes(), nil
 }
 
 func (s *Server) encodeTrackingReply(sequence uint32) []byte {
@@ -873,8 +897,10 @@ func (s *Server) encodeTrackingReply(sequence uint32) []byte {
 	return buf
 }
 
-func (s *Server) encodeServerStatsReply(sequence uint32, t *testing.T) []byte {
+func (s *Server) encodeServerStatsReply(sequence uint32) ([]byte, error) {
 	var b *bytes.Buffer
+	var err error
+
 	switch info := s.ServerStatInfo.(type) {
 	case *fbchrony.ServerStats:
 		// Encode the header
@@ -882,24 +908,27 @@ func (s *Server) encodeServerStatsReply(sequence uint32, t *testing.T) []byte {
 
 		// Encode data
 		b = bytes.NewBuffer(buf)
-		require.NoError(t, binary.Write(b, binary.BigEndian, info))
+		err = binary.Write(b, binary.BigEndian, info)
 	case *fbchrony.ServerStats2:
 		// Encode the header
 		buf := encodeHeader(54, 22, 0, sequence) // activity request
 
 		// Encode data
 		b = bytes.NewBuffer(buf)
-		require.NoError(t, binary.Write(b, binary.BigEndian, info))
+		err = binary.Write(b, binary.BigEndian, info)
 	case *fbchrony.ServerStats3:
 		// Encode the header
 		buf := encodeHeader(54, 24, 0, sequence) // activity request
 
 		// Encode data
 		b = bytes.NewBuffer(buf)
-		require.NoError(t, binary.Write(b, binary.BigEndian, info))
+		err = binary.Write(b, binary.BigEndian, info)
 	}
 
-	return b.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
 }
 
 func (s *Server) encodeSourcesReply(sequence uint32) []byte {
@@ -1095,4 +1124,229 @@ func encodeFloat(x float64) uint32 {
 	}
 
 	return uint32(exp<<floatCoeffBits) | uint32(coef)
+}
+
+// TestConcurrentGather verifies that concurrent Gather() calls don't cause
+// a race condition or panic when accessing the shared chrony client.
+// This test addresses the issue reported in GitHub issue #17757 where
+// concurrent access to the client caused "index out of range [256] with length 256" panics.
+func TestConcurrentGather(t *testing.T) {
+	// Setup a mock server with multiple sources to ensure longer gather time
+	server := Server{
+		ActivityInfo: &fbchrony.Activity{
+			Online:       10,
+			Offline:      2,
+			BurstOnline:  1,
+			BurstOffline: 0,
+			Unresolved:   3,
+		},
+		TrackingInfo: &fbchrony.Tracking{
+			RefID:              0xA29FC87B,
+			IPAddr:             net.ParseIP("192.168.1.22"),
+			Stratum:            3,
+			LeapStatus:         0,
+			RefTime:            time.Now(),
+			CurrentCorrection:  0.000020390,
+			LastOffset:         0.000012651,
+			RMSOffset:          0.000025577,
+			FreqPPM:            -16.001,
+			ResidFreqPPM:       0.0,
+			SkewPPM:            0.006,
+			RootDelay:          0.001655,
+			RootDispersion:     0.003307,
+			LastUpdateInterval: 507.2,
+		},
+		ServerStatInfo: &fbchrony.ServerStats{
+			NTPHits:  2542,
+			CMDHits:  112,
+			NTPDrops: 42,
+			CMDDrops: 8,
+			LogDrops: 0,
+		},
+		SourcesInfo: []source{
+			{
+				name: "ntp1.example.com",
+				data: &fbchrony.SourceData{
+					IPAddr:         net.IPv4(192, 168, 1, 1),
+					Poll:           64,
+					Stratum:        2,
+					State:          fbchrony.SourceStateSync,
+					Mode:           fbchrony.SourceModePeer,
+					Flags:          0,
+					Reachability:   255,
+					SinceSample:    0,
+					OrigLatestMeas: 0.001,
+					LatestMeas:     0.001,
+					LatestMeasErr:  0.0001,
+				},
+				stats: &fbchrony.SourceStats{
+					RefID:              434354566,
+					IPAddr:             net.IPv4(192, 168, 1, 1),
+					NSamples:           100,
+					NRuns:              10,
+					SpanSeconds:        1000,
+					StandardDeviation:  0.001,
+					ResidFreqPPM:       0.0001,
+					SkewPPM:            0.0001,
+					EstimatedOffset:    0.0001,
+					EstimatedOffsetErr: 0.00001,
+				},
+			},
+			{
+				name: "ntp2.example.com",
+				data: &fbchrony.SourceData{
+					IPAddr:         net.IPv4(192, 168, 1, 2),
+					Poll:           64,
+					Stratum:        2,
+					State:          fbchrony.SourceStateSync,
+					Mode:           fbchrony.SourceModePeer,
+					Flags:          0,
+					Reachability:   255,
+					SinceSample:    0,
+					OrigLatestMeas: 0.002,
+					LatestMeas:     0.002,
+					LatestMeasErr:  0.0002,
+				},
+				stats: &fbchrony.SourceStats{
+					RefID:              434354567,
+					IPAddr:             net.IPv4(192, 168, 1, 2),
+					NSamples:           100,
+					NRuns:              10,
+					SpanSeconds:        1000,
+					StandardDeviation:  0.002,
+					ResidFreqPPM:       0.0002,
+					SkewPPM:            0.0002,
+					EstimatedOffset:    0.0002,
+					EstimatedOffsetErr: 0.00002,
+				},
+			},
+			{
+				name: "ntp3.example.com",
+				data: &fbchrony.SourceData{
+					IPAddr:         net.IPv4(192, 168, 1, 3),
+					Poll:           64,
+					Stratum:        2,
+					State:          fbchrony.SourceStateSync,
+					Mode:           fbchrony.SourceModePeer,
+					Flags:          0,
+					Reachability:   255,
+					SinceSample:    0,
+					OrigLatestMeas: 0.003,
+					LatestMeas:     0.003,
+					LatestMeasErr:  0.0003,
+				},
+				stats: &fbchrony.SourceStats{
+					RefID:              434354568,
+					IPAddr:             net.IPv4(192, 168, 1, 3),
+					NSamples:           100,
+					NRuns:              10,
+					SpanSeconds:        1000,
+					StandardDeviation:  0.003,
+					ResidFreqPPM:       0.0003,
+					SkewPPM:            0.0003,
+					EstimatedOffset:    0.0003,
+					EstimatedOffsetErr: 0.00003,
+				},
+			},
+		},
+	}
+	addr, err := server.Listen(t)
+	require.NoError(t, err)
+	defer server.Shutdown()
+
+	// Setup the plugin with all metrics enabled to maximize the gather time
+	// and increase the likelihood of concurrent access
+	plugin := &Chrony{
+		Server:  "udp://" + addr,
+		Metrics: []string{"activity", "tracking", "serverstats", "sources", "sourcestats"},
+		Log:     testutil.Logger{},
+	}
+	require.NoError(t, plugin.Init())
+	require.NoError(t, plugin.Start(nil))
+	defer plugin.Stop()
+
+	// Run multiple concurrent Gather() calls
+	// This simulates what happens when a previous gather hasn't completed
+	// before the next interval triggers
+	const numConcurrent = 10
+	var wg sync.WaitGroup
+	errors := make(chan error, numConcurrent)
+
+	for i := 0; i < numConcurrent; i++ {
+		wg.Add(1)
+		go func(iteration int) {
+			defer wg.Done()
+
+			var acc testutil.Accumulator
+			if err := plugin.Gather(&acc); err != nil {
+				errors <- err
+				return
+			}
+
+			// Verify we got metrics (no panic occurred)
+			if len(acc.GetTelegrafMetrics()) == 0 {
+				t.Logf("iteration %d: no metrics collected", iteration)
+			}
+		}(i)
+	}
+
+	// Wait for all goroutines to complete
+	wg.Wait()
+	close(errors)
+
+	// Check if any errors occurred
+	for err := range errors {
+		require.NoError(t, err, "concurrent gather should not produce errors")
+	}
+}
+
+// TestRaceDetector runs the test with the Go race detector enabled.
+func TestRaceDetector(t *testing.T) {
+	// Setup a minimal mock server
+	server := Server{
+		ServerStatInfo: &fbchrony.ServerStats{
+			NTPHits:  100,
+			CMDHits:  10,
+			NTPDrops: 1,
+			CMDDrops: 0,
+			LogDrops: 0,
+		},
+	}
+	addr, err := server.Listen(t)
+	require.NoError(t, err)
+	defer server.Shutdown()
+
+	plugin := &Chrony{
+		Server:  "udp://" + addr,
+		Metrics: []string{"serverstats"},
+		Log:     testutil.Logger{},
+	}
+	require.NoError(t, plugin.Init())
+	require.NoError(t, plugin.Start(nil))
+	defer plugin.Stop()
+
+	// Run 100 concurrent gathers to give the race detector
+	// a better chance of catching any race conditions
+	const iterations = 100
+	var wg sync.WaitGroup
+	errors := make(chan error, iterations)
+
+	for i := 0; i < iterations; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var acc testutil.Accumulator
+			if err := plugin.Gather(&acc); err != nil {
+				errors <- err
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errors)
+
+	// Check if any errors occurred
+	for err := range errors {
+		require.NoError(t, err)
+	}
 }

@@ -7,18 +7,18 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/shirou/gopsutil/v3/cpu"
+	"github.com/shirou/gopsutil/v4/cpu"
 
 	"github.com/influxdata/telegraf"
+	"github.com/influxdata/telegraf/plugins/common/psutil"
 	"github.com/influxdata/telegraf/plugins/inputs"
-	"github.com/influxdata/telegraf/plugins/inputs/system"
 )
 
 //go:embed sample.conf
 var sampleConfig string
 
-type CPUStats struct {
-	ps         system.PS
+type CPU struct {
+	ps         psutil.PS
 	lastStats  map[string]cpu.TimesStat
 	cpuInfo    map[string]cpu.InfoStat
 	coreID     bool
@@ -33,11 +33,30 @@ type CPUStats struct {
 	Log telegraf.Logger `toml:"-"`
 }
 
-func (*CPUStats) SampleConfig() string {
+func (*CPU) SampleConfig() string {
 	return sampleConfig
 }
 
-func (c *CPUStats) Gather(acc telegraf.Accumulator) error {
+func (c *CPU) Init() error {
+	if c.CoreTags {
+		cpuInfo, err := cpu.Info()
+		if err == nil {
+			c.coreID = cpuInfo[0].CoreID != ""
+			c.physicalID = cpuInfo[0].PhysicalID != ""
+
+			c.cpuInfo = make(map[string]cpu.InfoStat)
+			for _, ci := range cpuInfo {
+				c.cpuInfo[fmt.Sprintf("cpu%d", ci.CPU)] = ci
+			}
+		} else {
+			c.Log.Warnf("Failed to gather info about CPUs: %s", err)
+		}
+	}
+
+	return nil
+}
+
+func (c *CPU) Gather(acc telegraf.Accumulator) error {
 	times, err := c.ps.CPUTimes(c.PerCPU, c.TotalCPU)
 	if err != nil {
 		return fmt.Errorf("error getting CPU info: %w", err)
@@ -127,25 +146,6 @@ func (c *CPUStats) Gather(acc telegraf.Accumulator) error {
 	return err
 }
 
-func (c *CPUStats) Init() error {
-	if c.CoreTags {
-		cpuInfo, err := cpu.Info()
-		if err == nil {
-			c.coreID = cpuInfo[0].CoreID != ""
-			c.physicalID = cpuInfo[0].PhysicalID != ""
-
-			c.cpuInfo = make(map[string]cpu.InfoStat)
-			for _, ci := range cpuInfo {
-				c.cpuInfo[fmt.Sprintf("cpu%d", ci.CPU)] = ci
-			}
-		} else {
-			c.Log.Warnf("Failed to gather info about CPUs: %s", err)
-		}
-	}
-
-	return nil
-}
-
 func totalCPUTime(t cpu.TimesStat) float64 {
 	total := t.User + t.System + t.Nice + t.Iowait + t.Irq + t.Softirq + t.Steal + t.Idle
 	return total
@@ -158,10 +158,10 @@ func activeCPUTime(t cpu.TimesStat) float64 {
 
 func init() {
 	inputs.Add("cpu", func() telegraf.Input {
-		return &CPUStats{
+		return &CPU{
 			PerCPU:   true,
 			TotalCPU: true,
-			ps:       system.NewSystemPS(),
+			ps:       psutil.NewSystemPS(),
 		}
 	})
 }

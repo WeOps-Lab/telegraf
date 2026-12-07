@@ -14,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/influxdata/telegraf/config"
+	"github.com/influxdata/telegraf/selfstat"
 	"github.com/influxdata/telegraf/testutil"
 )
 
@@ -532,6 +534,66 @@ func TestWriteEmpty(t *testing.T) {
 	}
 }
 
+func TestHealth(t *testing.T) {
+	listener := newTestListener()
+	listener.timeFunc = func() time.Time {
+		return time.Unix(42, 123456789)
+	}
+	acc := &testutil.Accumulator{}
+	require.NoError(t, listener.Init())
+	require.NoError(t, listener.Start(acc))
+	defer listener.Stop()
+
+	// Make sure we do have a unique stats for this instance to avoid side effects
+	id, err := uuid.NewV4()
+	require.NoError(t, err)
+	listener.healthsServed = selfstat.Register("influxdb_v2_listener", "healths_served", map[string]string{
+		"address": listener.ServiceAddress,
+		"id":      id.String(),
+	})
+	defer listener.healthsServed.Unregister()
+
+	// post ping to listener
+	resp, err := http.Get(createURL(listener, "http", "/api/v2/health", ""))
+	require.NoError(t, err)
+	require.Equal(t, "application/json", resp.Header["Content-Type"][0])
+	bodyBytes, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(bodyBytes), "\"status\":\"pass\"")
+	require.Contains(t, string(bodyBytes), "\"message\":\"ready for queries and writes\"")
+	require.NoError(t, resp.Body.Close())
+	require.EqualValues(t, 200, resp.StatusCode)
+	require.EqualValues(t, 1, listener.healthsServed.Get())
+
+	// check when max undelivered is set, but not reached
+	listener.MaxUndeliveredMetrics = 1
+	resp, err = http.Get(createURL(listener, "http", "/api/v2/health", ""))
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.EqualValues(t, 200, resp.StatusCode)
+	require.EqualValues(t, 2, listener.healthsServed.Get())
+
+	// and on the documented base endpoint
+	resp, err = http.Get(createURL(listener, "http", "/health", ""))
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.EqualValues(t, 200, resp.StatusCode)
+	require.EqualValues(t, 3, listener.healthsServed.Get())
+
+	// post ping to listener with too many pending metrics
+	listener.totalUndeliveredMetrics.Add(1)
+	resp, err = http.Get(createURL(listener, "http", "/api/v2/health", ""))
+	require.NoError(t, err)
+	require.Equal(t, "application/json", resp.Header["Content-Type"][0])
+	bodyBytes, err = io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(bodyBytes), "\"status\":\"fail\"")
+	require.Contains(t, string(bodyBytes), "\"message\":\"pending undelivered metrics (1) is above limit\"")
+	require.NoError(t, resp.Body.Close())
+	require.EqualValues(t, 503, resp.StatusCode)
+	require.EqualValues(t, 4, listener.healthsServed.Get())
+}
+
 func TestReady(t *testing.T) {
 	listener := newTestListener()
 	listener.timeFunc = func() time.Time {
@@ -542,6 +604,15 @@ func TestReady(t *testing.T) {
 	require.NoError(t, listener.Start(acc))
 	defer listener.Stop()
 
+	// Make sure we do have a unique stats for this instance to avoid side effects
+	id, err := uuid.NewV4()
+	require.NoError(t, err)
+	listener.readysServed = selfstat.Register("influxdb_v2_listener", "readys_served", map[string]string{
+		"address": listener.ServiceAddress,
+		"id":      id.String(),
+	})
+	defer listener.readysServed.Unregister()
+
 	// post ping to listener
 	resp, err := http.Get(createURL(listener, "http", "/api/v2/ready", ""))
 	require.NoError(t, err)
@@ -551,6 +622,14 @@ func TestReady(t *testing.T) {
 	require.Contains(t, string(bodyBytes), "\"status\":\"ready\"")
 	require.NoError(t, resp.Body.Close())
 	require.EqualValues(t, 200, resp.StatusCode)
+	require.EqualValues(t, 1, listener.readysServed.Get())
+
+	// and on the documented base endpoint
+	resp, err = http.Get(createURL(listener, "http", "/ready", ""))
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.EqualValues(t, 200, resp.StatusCode)
+	require.EqualValues(t, 2, listener.readysServed.Get())
 }
 
 func TestWriteWithPrecision(t *testing.T) {
@@ -643,6 +722,9 @@ func TestRateLimitedConnectionAcceptsNewRequestOnDelivery(t *testing.T) {
 	for _, m := range ms {
 		m.Accept()
 	}
+	require.Eventually(t, func() bool {
+		return listener.totalUndeliveredMetrics.Load() == 0
+	}, 3*time.Second, 100*time.Millisecond)
 
 	resp, err = http.Post(postURL, "", bytes.NewBufferString(msg)) // #nosec G107 -- url has to be dynamic due to dynamic port number
 	require.NoError(t, err)

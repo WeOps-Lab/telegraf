@@ -13,6 +13,7 @@ import (
 	"os/user"
 	"path"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,47 +41,15 @@ type Chrony struct {
 	client *fbchrony.Client
 	source string
 	local  string
+
+	// clientMu protects concurrent access to the chrony client.
+	// This prevents race conditions when multiple Gather() calls
+	// access the same client instance concurrently.
+	sync.Mutex
 }
 
 func (*Chrony) SampleConfig() string {
 	return sampleConfig
-}
-
-// dialUnix opens an unixgram connection with chrony
-func (c *Chrony) dialUnix(address string) (*net.UnixConn, error) {
-	dir := path.Dir(address)
-	c.local = path.Join(dir, fmt.Sprintf("chrony-telegraf-%s.sock", uuid.New().String()))
-	conn, err := net.DialUnix("unixgram",
-		&net.UnixAddr{Name: c.local, Net: "unixgram"},
-		&net.UnixAddr{Name: address, Net: "unixgram"},
-	)
-
-	if err != nil {
-		return nil, err
-	}
-
-	filemode, err := strconv.ParseUint(c.SocketPerms, 8, 32)
-	if err != nil {
-		return nil, fmt.Errorf("parsing file mode %q failed: %w", c.SocketPerms, err)
-	}
-
-	if err := os.Chmod(c.local, os.FileMode(filemode)); err != nil {
-		return nil, fmt.Errorf("changing file mode of %q failed: %w", c.local, err)
-	}
-
-	group, err := user.LookupGroup(c.SocketGroup)
-	if err != nil {
-		return nil, fmt.Errorf("looking up group %q failed: %w", c.SocketGroup, err)
-	}
-	gid, err := strconv.Atoi(group.Gid)
-	if err != nil {
-		return nil, fmt.Errorf("parsing group ID %q failed: %w", group.Gid, err)
-	}
-	if err := os.Chown(c.local, os.Getuid(), gid); err != nil {
-		return nil, fmt.Errorf("changing group of %q failed: %w", c.local, err)
-	}
-
-	return conn, nil
 }
 
 func (c *Chrony) Init() error {
@@ -182,20 +151,13 @@ func (c *Chrony) Start(_ telegraf.Accumulator) error {
 	return nil
 }
 
-func (c *Chrony) Stop() {
-	if c.conn != nil {
-		if err := c.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, syscall.EPIPE) {
-			c.Log.Errorf("Closing connection to %q failed: %v", c.Server, err)
-		}
-	}
-	if c.local != "" {
-		if err := os.Remove(c.local); err != nil {
-			c.Log.Errorf("Removing temporary socket %q failed: %v", c.local, err)
-		}
-	}
-}
-
 func (c *Chrony) Gather(acc telegraf.Accumulator) error {
+	// Protect concurrent access to the chrony client to prevent race conditions
+	// when multiple Gather() calls occur simultaneously (e.g., when a previous
+	// gather hasn't completed before the next interval triggers).
+	c.Lock()
+	defer c.Unlock()
+
 	for _, m := range c.Metrics {
 		switch m {
 		case "activity":
@@ -216,6 +178,56 @@ func (c *Chrony) Gather(acc telegraf.Accumulator) error {
 	return nil
 }
 
+func (c *Chrony) Stop() {
+	if c.conn != nil {
+		if err := c.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, syscall.EPIPE) {
+			c.Log.Errorf("Closing connection to %q failed: %v", c.Server, err)
+		}
+	}
+	if c.local != "" {
+		if err := os.Remove(c.local); err != nil {
+			c.Log.Errorf("Removing temporary socket %q failed: %v", c.local, err)
+		}
+	}
+}
+
+// dialUnix opens an unixgram connection with chrony
+func (c *Chrony) dialUnix(address string) (*net.UnixConn, error) {
+	dir := path.Dir(address)
+	c.local = path.Join(dir, fmt.Sprintf("chrony-telegraf-%s.sock", uuid.New().String()))
+	conn, err := net.DialUnix("unixgram",
+		&net.UnixAddr{Name: c.local, Net: "unixgram"},
+		&net.UnixAddr{Name: address, Net: "unixgram"},
+	)
+
+	if err != nil {
+		return nil, err
+	}
+
+	filemode, err := strconv.ParseUint(c.SocketPerms, 8, 32)
+	if err != nil {
+		return nil, fmt.Errorf("parsing file mode %q failed: %w", c.SocketPerms, err)
+	}
+
+	if err := os.Chmod(c.local, os.FileMode(filemode)); err != nil {
+		return nil, fmt.Errorf("changing file mode of %q failed: %w", c.local, err)
+	}
+
+	group, err := user.LookupGroup(c.SocketGroup)
+	if err != nil {
+		return nil, fmt.Errorf("looking up group %q failed: %w", c.SocketGroup, err)
+	}
+	gid, err := strconv.Atoi(group.Gid)
+	if err != nil {
+		return nil, fmt.Errorf("parsing group ID %q failed: %w", group.Gid, err)
+	}
+	if err := os.Chown(c.local, os.Getuid(), gid); err != nil {
+		return nil, fmt.Errorf("changing group of %q failed: %w", c.local, err)
+	}
+
+	return conn, nil
+}
+
 func (c *Chrony) gatherActivity(acc telegraf.Accumulator) error {
 	req := fbchrony.NewActivityPacket()
 	r, err := c.client.Communicate(req)
@@ -227,7 +239,7 @@ func (c *Chrony) gatherActivity(acc telegraf.Accumulator) error {
 		return fmt.Errorf("got unexpected response type %T while waiting for activity data", r)
 	}
 
-	tags := map[string]string{}
+	tags := make(map[string]string, 1)
 	if c.source != "" {
 		tags["source"] = c.source
 	}
@@ -300,7 +312,7 @@ func (c *Chrony) gatherServerStats(acc telegraf.Accumulator) error {
 		return fmt.Errorf("querying server statistics failed: %w", err)
 	}
 
-	tags := map[string]string{}
+	tags := make(map[string]string, 1)
 	if c.source != "" {
 		tags["source"] = c.source
 	}
@@ -381,10 +393,10 @@ func (c *Chrony) getSourceName(ip net.IP) (string, error) {
 	}
 
 	// Cut the string at null termination
-	if termidx := bytes.Index(sourceName.Name[:], []byte{0}); termidx >= 0 {
-		return string(sourceName.Name[:termidx]), nil
+	if termidx := bytes.Index([]byte(sourceName.Name), []byte{0}); termidx >= 0 {
+		return sourceName.Name[:termidx], nil
 	}
-	return string(sourceName.Name[:]), nil
+	return sourceName.Name, nil
 }
 
 func (c *Chrony) gatherSources(acc telegraf.Accumulator) error {

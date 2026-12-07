@@ -49,6 +49,10 @@ func NewWrapper(s ClientConfig) (GosnmpWrapper, error) {
 
 	gs.UseUnconnectedUDPSocket = s.UnconnectedUDPSocket
 
+	if s.GosnmpDebugLogger != nil {
+		gs.Logger = gosnmp.NewLogger(&Logger{gs: &gs, Logger: s.GosnmpDebugLogger})
+	}
+
 	switch s.Version {
 	case 3:
 		gs.Version = gosnmp.Version3

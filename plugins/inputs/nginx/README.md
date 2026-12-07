@@ -1,10 +1,15 @@
 # Nginx Input Plugin
 
-This plugin gathers basic status from the open source web server Nginx. Nginx
-Plus is a commercial version. For more information about the differences between
-Nginx (F/OSS) and Nginx Plus, see the Nginx [documentation][diff-doc].
+This plugin gathers metrics from the open source [Nginx web server][nginx].
+Nginx Plus is a commercial version. For more information about differences
+between Nginx (F/OSS) and Nginx Plus, see the Nginx [documentation][diff_doc].
 
-[diff-doc]: https://www.nginx.com/blog/whats-difference-nginx-foss-nginx-plus/
+⭐ Telegraf v0.1.5
+🏷️ server, web
+💻 all
+
+[nginx]: https://www.nginx.com
+[diff_doc]: https://www.nginx.com/blog/whats-difference-nginx-foss-nginx-plus/
 
 ## Global configuration options <!-- @/docs/includes/plugin_config.md -->
 
@@ -21,7 +26,7 @@ See the [CONFIGURATION.md][CONFIGURATION.md] for more details.
 # Read Nginx's basic status information (ngx_http_stub_status_module)
 [[inputs.nginx]]
   ## An array of Nginx stub_status URI to gather stats.
-  urls = ["http://localhost/server_status"]
+  urls = ["http://localhost/server_status", "http+unix:///var/run/nginx.sock:/server_status"]
 
   ## Optional TLS Config
   # tls_ca = "/etc/telegraf/ca.pem"

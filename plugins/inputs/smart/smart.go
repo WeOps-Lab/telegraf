@@ -25,8 +25,6 @@ import (
 //go:embed sample.conf
 var sampleConfig string
 
-const intelVID = "0x8086"
-
 var (
 	// Device Model:     APPLE SSD SM256E
 	// Product:              HUH721212AL5204
@@ -88,6 +86,8 @@ var (
 		"1":   "read_error_rate",
 		"5":   "reallocated_sectors_count",
 		"7":   "seek_error_rate",
+		"9":   "power_on_hours",
+		"12":  "power_cycle_count",
 		"10":  "spin_retry_count",
 		"184": "end_to_end_error",
 		"187": "uncorrectable_errors",
@@ -354,11 +354,21 @@ var (
 	}
 
 	knownReadMethods = []string{"concurrent", "sequential"}
+
+	// Wrap with sudo
+	runCmd = func(timeout config.Duration, sudo bool, command string, args ...string) ([]byte, error) {
+		cmd := exec.Command(command, args...)
+		if sudo {
+			cmd = exec.Command("sudo", append([]string{"-n", command}, args...)...)
+		}
+		return internal.CombinedOutputTimeout(cmd, time.Duration(timeout))
+	}
 )
+
+const intelVID = "0x8086"
 
 // Smart plugin reads metrics from storage devices supporting S.M.A.R.T.
 type Smart struct {
-	Path              string          `toml:"path" deprecated:"1.16.0;1.35.0;use 'path_smartctl' instead"`
 	PathSmartctl      string          `toml:"path_smartctl"`
 	PathNVMe          string          `toml:"path_nvme"`
 	Nocheck           string          `toml:"nocheck"`
@@ -380,24 +390,11 @@ type nvmeDevice struct {
 	serialNumber string
 }
 
-func newSmart() *Smart {
-	return &Smart{
-		Timeout:    config.Duration(time.Second * 30),
-		ReadMethod: "concurrent",
-	}
-}
-
 func (*Smart) SampleConfig() string {
 	return sampleConfig
 }
 
-// Init performs one time setup of the plugin and returns an error if the configuration is invalid.
 func (m *Smart) Init() error {
-	// if deprecated `path` (to smartctl binary) is provided in config and `path_smartctl` override does not exist
-	if len(m.Path) > 0 && len(m.PathSmartctl) == 0 {
-		m.PathSmartctl = m.Path
-	}
-
 	// if `path_smartctl` is not provided in config, try to find smartctl binary in PATH
 	if len(m.PathSmartctl) == 0 {
 		//nolint:errcheck // error handled later
@@ -434,7 +431,6 @@ func (m *Smart) Init() error {
 	return nil
 }
 
-// Gather takes in an accumulator and adds the metrics that the SMART tools gather.
 func (m *Smart) Gather(acc telegraf.Accumulator) error {
 	var err error
 	var scannedNVMeDevices []string
@@ -474,7 +470,7 @@ func (m *Smart) Gather(acc telegraf.Accumulator) error {
 	return nil
 }
 
-func (m *Smart) scanAllDevices(ignoreExcludes bool) ([]string, []string, error) {
+func (m *Smart) scanAllDevices(ignoreExcludes bool) (nvme, nonNvme []string, err error) {
 	// this will return all devices (including NVMe devices) for smartctl version >= 7.0
 	// for older versions this will return non NVMe devices
 	devices, err := m.scanDevices(ignoreExcludes, "--scan")
@@ -511,7 +507,7 @@ func distinguishNVMeDevices(userDevices, availableNVMeDevices []string) []string
 func (m *Smart) scanDevices(ignoreExcludes bool, scanArgs ...string) ([]string, error) {
 	out, err := runCmd(m.Timeout, m.UseSudo, m.PathSmartctl, scanArgs...)
 	if err != nil {
-		return []string{}, fmt.Errorf("failed to run command '%s %s': %w - %s", m.PathSmartctl, scanArgs, err, string(out))
+		return nil, fmt.Errorf("failed to run command '%s %s': %w - %s", m.PathSmartctl, scanArgs, err, string(out))
 	}
 	var devices []string
 	for _, line := range strings.Split(string(out), "\n") {
@@ -528,15 +524,6 @@ func (m *Smart) scanDevices(ignoreExcludes bool, scanArgs ...string) ([]string, 
 		}
 	}
 	return devices, nil
-}
-
-// Wrap with sudo
-var runCmd = func(timeout config.Duration, sudo bool, command string, args ...string) ([]byte, error) {
-	cmd := exec.Command(command, args...)
-	if sudo {
-		cmd = exec.Command("sudo", append([]string{"-n", command}, args...)...)
-	}
-	return internal.CombinedOutputTimeout(cmd, time.Duration(timeout))
 }
 
 func excludedDev(excludes []string, deviceLine string) bool {
@@ -683,12 +670,12 @@ func gatherIntelNVMeDisk(acc telegraf.Accumulator, timeout config.Duration, uses
 
 	for scanner.Scan() {
 		line := scanner.Text()
-		tags := map[string]string{}
 		fields := make(map[string]interface{})
-
-		tags["device"] = path.Base(device.name)
-		tags["model"] = device.model
-		tags["serial_no"] = device.serialNumber
+		tags := map[string]string{
+			"device":    path.Base(device.name),
+			"model":     device.model,
+			"serial_no": device.serialNumber,
+		}
 
 		// Create struct to initialize later with intel attributes.
 		var (
@@ -742,13 +729,17 @@ func (m *Smart) gatherDisk(acc telegraf.Accumulator, device string, wg *sync.Wai
 	outStr := string(out)
 
 	// Ignore all exit statuses except if it is a command line parse error
-	exitStatus, er := exitStatus(e)
+	cmdExitStatus, er := exitStatus(e)
 	if er != nil {
 		acc.AddError(fmt.Errorf("failed to run command '%s %s': %w - %s", m.PathSmartctl, strings.Join(args, " "), e, outStr))
 		return
 	}
 
-	deviceTags := map[string]string{}
+	// Initialize device exit status with command exit status (don't assume active or standby)
+	// Will be adjusted based on detected power mode during parsing
+	deviceExitStatus := cmdExitStatus
+
+	deviceTags := make(map[string]string)
 	if m.TagWithDeviceType {
 		deviceNode := strings.SplitN(device, " ", 2)
 		deviceTags["device"] = path.Base(deviceNode[0])
@@ -759,8 +750,8 @@ func (m *Smart) gatherDisk(acc telegraf.Accumulator, device string, wg *sync.Wai
 		deviceNode := strings.Split(device, " ")[0]
 		deviceTags["device"] = path.Base(deviceNode)
 	}
+
 	deviceFields := make(map[string]interface{})
-	deviceFields["exit_status"] = exitStatus
 
 	scanner := bufio.NewScanner(strings.NewReader(outStr))
 
@@ -803,13 +794,25 @@ func (m *Smart) gatherDisk(acc telegraf.Accumulator, device string, wg *sync.Wai
 		// otherwise nothing is found so nothing is printed (NVMe does not show power)
 		if power := powermodeInfo.FindStringSubmatch(line); len(power) > 1 {
 			deviceTags["power"] = power[1]
+			// Override exit status based on detected power mode
+			// Only ACTIVE or IDLE are considered operational states (exit_status = 0)
+			// All other states (STANDBY, SLEEPING, etc.) keep the command's exit status
+			if power[1] == "ACTIVE" || power[1] == "IDLE" {
+				deviceExitStatus = 0
+			}
 		} else {
+			// Check for explicit standby message
 			if power := standbyInfo.FindStringSubmatch(line); len(power) > 1 {
 				deviceTags["power"] = power[1]
+				// Only set exit_status=0 for explicitly known operational states
+				// Keep command's exit status for STANDBY and any other states
+				if power[1] == "ACTIVE" || power[1] == "IDLE" {
+					deviceExitStatus = 0
+				}
 			}
 		}
 
-		tags := map[string]string{}
+		tags := make(map[string]string)
 		fields := make(map[string]interface{})
 
 		if m.Attributes {
@@ -830,7 +833,7 @@ func (m *Smart) gatherDisk(acc telegraf.Accumulator, device string, wg *sync.Wai
 				tags["name"] = attr[2]
 				tags["flags"] = attr[3]
 
-				fields["exit_status"] = exitStatus
+				fields["exit_status"] = deviceExitStatus
 				if i, err := strconv.ParseInt(attr[4], 10, 64); err == nil {
 					fields["value"] = i
 				}
@@ -892,6 +895,12 @@ func (m *Smart) gatherDisk(acc telegraf.Accumulator, device string, wg *sync.Wai
 			}
 		}
 	}
+
+	// Set the final device exit status
+	// - 0 if power mode is ACTIVE or IDLE
+	// - cmdExitStatus for STANDBY or other power states
+	// - cmdExitStatus if no power mode was detected (backward compatibility)
+	deviceFields["exit_status"] = deviceExitStatus
 	acc.AddFields("smart_device", deviceFields, deviceTags)
 }
 
@@ -1105,6 +1114,13 @@ func validatePath(filePath string) error {
 		return fmt.Errorf("provided path does not point to a regular file: [%s]", filePath)
 	}
 	return nil
+}
+
+func newSmart() *Smart {
+	return &Smart{
+		Timeout:    config.Duration(time.Second * 30),
+		ReadMethod: "concurrent",
+	}
 }
 
 func init() {

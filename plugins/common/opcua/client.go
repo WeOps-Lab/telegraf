@@ -2,7 +2,6 @@ package opcua
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log" //nolint:depguard // just for debug
 	"net/url"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/config"
-	"github.com/influxdata/telegraf/internal/choice"
 )
 
 type OpcUAWorkarounds struct {
@@ -55,38 +53,106 @@ type OpcUAClientConfig struct {
 }
 
 func (o *OpcUAClientConfig) Validate() error {
-	if err := o.validateOptionalFields(); err != nil {
-		return fmt.Errorf("invalid 'optional_fields': %w", err)
-	}
-
-	return o.validateEndpoint()
-}
-
-func (o *OpcUAClientConfig) validateOptionalFields() error {
-	validFields := []string{"DataType"}
-	return choice.CheckSlice(o.OptionalFields, validFields)
-}
-
-func (o *OpcUAClientConfig) validateEndpoint() error {
+	// Validate endpoint
 	if o.Endpoint == "" {
-		return errors.New("endpoint url is empty")
+		return fmt.Errorf("%w: endpoint cannot be empty", ErrInvalidEndpoint)
 	}
-
-	_, err := url.Parse(o.Endpoint)
+	u, err := url.Parse(o.Endpoint)
 	if err != nil {
-		return errors.New("endpoint url is invalid")
+		return fmt.Errorf("%w: invalid endpoint URL %q: %w", ErrInvalidEndpoint, o.Endpoint, err)
+	}
+	if u.Scheme != "opc.tcp" {
+		return fmt.Errorf("%w: invalid endpoint scheme %q, expected 'opc.tcp'", ErrInvalidEndpoint, u.Scheme)
 	}
 
+	// Validate security policy
 	switch o.SecurityPolicy {
-	case "None", "Basic128Rsa15", "Basic256", "Basic256Sha256", "auto":
+	case "", "None", "Basic128Rsa15", "Basic256", "Basic256Sha256", "auto":
+		// valid
 	default:
-		return fmt.Errorf("invalid security type %q in %q", o.SecurityPolicy, o.Endpoint)
+		return fmt.Errorf("%w: %q, valid options: None, Basic128Rsa15, Basic256, Basic256Sha256, auto", ErrInvalidSecurityPolicy, o.SecurityPolicy)
 	}
 
+	// Validate security mode
 	switch o.SecurityMode {
-	case "None", "Sign", "SignAndEncrypt", "auto":
+	case "", "None", "Sign", "SignAndEncrypt", "auto":
+		// valid
 	default:
-		return fmt.Errorf("invalid security type %q in %q", o.SecurityMode, o.Endpoint)
+		return fmt.Errorf("%w: %q, valid options: None, Sign, SignAndEncrypt, auto", ErrInvalidSecurityMode, o.SecurityMode)
+	}
+
+	// Validate authentication method
+	switch o.AuthMethod {
+	case "", "Anonymous", "UserName", "Certificate", "auto":
+		// valid
+	default:
+		return fmt.Errorf("%w: %q, valid options: Anonymous, UserName, Certificate, auto", ErrInvalidAuthMethod, o.AuthMethod)
+	}
+
+	// Validate certificate configuration
+	if err := o.validateCertificateConfiguration(); err != nil {
+		return err
+	}
+
+	// Validate credentials based on auth method
+	if o.AuthMethod == "UserName" {
+		if o.Username.Empty() {
+			return fmt.Errorf("%w: username required for UserName authentication", ErrInvalidConfiguration)
+		}
+		if o.Password.Empty() {
+			return fmt.Errorf("%w: password required for UserName authentication", ErrInvalidConfiguration)
+		}
+	}
+
+	// Validate optional fields
+	for i, field := range o.OptionalFields {
+		if field != "DataType" {
+			return fmt.Errorf("%w: unknown optional_fields[%d] value %q, valid options: DataType", ErrInvalidConfiguration, i, field)
+		}
+	}
+
+	// Validate timeouts
+	if o.ConnectTimeout < 0 {
+		return fmt.Errorf("%w: connect_timeout must be non-negative, got %v", ErrInvalidConfiguration, o.ConnectTimeout)
+	}
+	if o.ConnectTimeout != 0 && time.Duration(o.ConnectTimeout) < 100*time.Millisecond {
+		return fmt.Errorf("%w: connect_timeout too short (%v), minimum recommended is 100ms", ErrInvalidConfiguration, o.ConnectTimeout)
+	}
+
+	if o.RequestTimeout < 0 {
+		return fmt.Errorf("%w: request_timeout must be non-negative, got %v", ErrInvalidConfiguration, o.RequestTimeout)
+	}
+	if o.RequestTimeout != 0 && time.Duration(o.RequestTimeout) < 100*time.Millisecond {
+		return fmt.Errorf("%w: request_timeout too short (%v), minimum recommended is 100ms", ErrInvalidConfiguration, o.RequestTimeout)
+	}
+
+	if o.SessionTimeout < 0 {
+		return fmt.Errorf("%w: session_timeout must be non-negative, got %v", ErrInvalidConfiguration, o.SessionTimeout)
+	}
+	if o.SessionTimeout != 0 && time.Duration(o.SessionTimeout) < 1*time.Second {
+		return fmt.Errorf("%w: session_timeout too short (%v), minimum recommended is 1s", ErrInvalidConfiguration, o.SessionTimeout)
+	}
+
+	return nil
+}
+
+func (o *OpcUAClientConfig) validateCertificateConfiguration() error {
+	// If using None/None security, certificates are optional
+	if o.SecurityPolicy == "None" && o.SecurityMode == "None" {
+		return nil
+	}
+
+	// Both empty is valid (will generate self-signed)
+	if o.Certificate == "" && o.PrivateKey == "" {
+		return nil
+	}
+
+	// Both must be provided if one is provided
+	if o.Certificate == "" {
+		return fmt.Errorf("%w: private key provided without certificate", ErrInvalidConfiguration)
+	}
+	if o.PrivateKey == "" {
+		return fmt.Errorf("%w: certificate provided without private key", ErrInvalidConfiguration)
 	}
 
 	return nil
@@ -123,14 +189,17 @@ type OpcUAClient struct {
 	codes []ua.StatusCode
 }
 
-// / setupOptions read the endpoints from the specified server and setup all authentication
+// SetupOptions reads the endpoints from the specified server and sets up all authentication
 func (o *OpcUAClient) SetupOptions() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(o.Config.ConnectTimeout))
 	defer cancel()
 	// Get a list of the endpoints for our target server
 	endpoints, err := opcua.GetEndpoints(ctx, o.Config.Endpoint)
 	if err != nil {
-		return err
+		return &EndpointError{
+			Endpoint: o.Config.Endpoint,
+			Err:      fmt.Errorf("failed to get endpoints: %w", err),
+		}
 	}
 
 	if o.Config.Certificate == "" && o.Config.PrivateKey == "" {
@@ -155,10 +224,10 @@ func (o *OpcUAClient) SetupOptions() error {
 
 func (o *OpcUAClient) setupWorkarounds() error {
 	o.codes = []ua.StatusCode{ua.StatusOK}
-	for _, c := range o.Config.Workarounds.AdditionalValidStatusCodes {
+	for i, c := range o.Config.Workarounds.AdditionalValidStatusCodes {
 		val, err := strconv.ParseUint(c, 0, 32) // setting 32 bits to allow for safe conversion
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: invalid status code %q at index %d: %w", ErrStatusCodeParsing, c, i, err)
 		}
 		o.codes = append(o.codes, ua.StatusCode(val))
 	}
@@ -192,25 +261,34 @@ func (o *OpcUAClient) Connect(ctx context.Context) error {
 		if o.Client != nil {
 			o.Log.Warnf("Closing connection to %q as already connected", u)
 			if err := o.Client.Close(ctx); err != nil {
-				// Only log the error but to not bail-out here as this prevents
+				// Only log the error but do not bail-out here as this prevents
 				// reconnections for multiple parties (see e.g. #9523).
-				o.Log.Errorf("Closing connection failed: %v", err)
+				o.Log.Errorf("Closing connection to %s failed: %v", o.Config.Endpoint, err)
 			}
 		}
 
 		o.Client, err = opcua.NewClient(o.Config.Endpoint, o.opts...)
 		if err != nil {
-			return fmt.Errorf("error in new client: %w", err)
+			return &EndpointError{
+				Endpoint: o.Config.Endpoint,
+				Err:      fmt.Errorf("%w: failed to create client: %w", ErrConnectionFailed, err),
+			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(o.Config.ConnectTimeout))
 		defer cancel()
 		if err := o.Client.Connect(ctx); err != nil {
-			return fmt.Errorf("error in Client Connection: %w", err)
+			return &EndpointError{
+				Endpoint: o.Config.Endpoint,
+				Err:      fmt.Errorf("%w: %w", ErrConnectionFailed, err),
+			}
 		}
 		o.Log.Debug("Connected to OPC UA Server")
 
 	default:
-		return fmt.Errorf("unsupported scheme %q in endpoint. Expected opc.tcp", u.Scheme)
+		return &EndpointError{
+			Endpoint: o.Config.Endpoint,
+			Err:      fmt.Errorf("%w: unsupported scheme %q, expected opc.tcp", ErrInvalidEndpoint, u.Scheme),
+		}
 	}
 	return nil
 }
@@ -219,7 +297,10 @@ func (o *OpcUAClient) Disconnect(ctx context.Context) error {
 	o.Log.Debug("Disconnecting from OPC UA Server")
 	u, err := url.Parse(o.Config.Endpoint)
 	if err != nil {
-		return err
+		return &EndpointError{
+			Endpoint: o.Config.Endpoint,
+			Err:      fmt.Errorf("%w: %w", ErrInvalidEndpoint, err),
+		}
 	}
 
 	switch u.Scheme {
@@ -227,9 +308,15 @@ func (o *OpcUAClient) Disconnect(ctx context.Context) error {
 		// We can't do anything about failing to close a connection
 		err := o.Client.Close(ctx)
 		o.Client = nil
-		return err
+		if err != nil {
+			return fmt.Errorf("failed to close connection to %s: %w", o.Config.Endpoint, err)
+		}
+		return nil
 	default:
-		return errors.New("invalid controller")
+		return &EndpointError{
+			Endpoint: o.Config.Endpoint,
+			Err:      fmt.Errorf("%w: unsupported scheme %q", ErrInvalidEndpoint, u.Scheme),
+		}
 	}
 }
 

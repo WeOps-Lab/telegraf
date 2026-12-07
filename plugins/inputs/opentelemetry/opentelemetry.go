@@ -8,14 +8,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/influxdata/influxdb-observability/otel2influx"
 	"go.opentelemetry.io/collector/pdata/plog/plogotlp"
 	"go.opentelemetry.io/collector/pdata/pmetric/pmetricotlp"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
-	pprofileotlp "go.opentelemetry.io/proto/otlp/collector/profiles/v1experimental"
+	pprofileotlp "go.opentelemetry.io/proto/otlp/collector/profiles/v1development"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	"github.com/influxdata/influxdb-observability/otel2influx"
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/config"
 	"github.com/influxdata/telegraf/plugins/common/tls"
@@ -44,10 +44,6 @@ type OpenTelemetry struct {
 
 func (*OpenTelemetry) SampleConfig() string {
 	return sampleConfig
-}
-
-func (*OpenTelemetry) Gather(telegraf.Accumulator) error {
-	return nil
 }
 
 func (o *OpenTelemetry) Init() error {
@@ -120,6 +116,10 @@ func (o *OpenTelemetry) Start(acc telegraf.Accumulator) error {
 		}
 	}()
 
+	return nil
+}
+
+func (*OpenTelemetry) Gather(telegraf.Accumulator) error {
 	return nil
 }
 

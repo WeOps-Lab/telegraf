@@ -33,20 +33,22 @@ import (
 const eidJuniperTelemetryHeader = 1
 
 type handler struct {
-	address             string
-	aliases             map[*pathInfo]string
-	tagsubs             []TagSubscription
-	maxMsgSize          int
-	emptyNameWarnShown  bool
-	vendorExt           []string
-	tagStore            *tagStore
-	trace               bool
-	canonicalFieldNames bool
-	trimSlash           bool
-	tagPathPrefix       bool
-	guessPathStrategy   string
-	decoder             *yangmodel.Decoder
-	log                 telegraf.Logger
+	host                          string
+	port                          string
+	aliases                       map[*pathInfo]string
+	tagsubs                       []tagSubscription
+	maxMsgSize                    int
+	emptyNameWarnShown            bool
+	vendorExt                     []string
+	tagStore                      *tagStore
+	trace                         bool
+	canonicalFieldNames           bool
+	trimSlash                     bool
+	tagPathPrefix                 bool
+	guessPathStrategy             string
+	decoder                       *yangmodel.Decoder
+	enforceFirstNamespaceAsOrigin bool
+	log                           telegraf.Logger
 	keepalive.ClientParameters
 }
 
@@ -72,7 +74,14 @@ func (h *handler) subscribeGNMI(ctx context.Context, acc telegraf.Accumulator, t
 		opts = append(opts, grpc.WithKeepaliveParams(h.ClientParameters))
 	}
 
-	client, err := grpc.NewClient(h.address, opts...)
+	// Used to report the status of the TCP connection to the device. If the
+	// GNMI connection goes down, but TCP is still up this will still report
+	// connected until the TCP connection times out.
+	connectStat := selfstat.Register("gnmi", "grpc_connection_status", map[string]string{"source": h.host})
+	defer connectStat.Set(0)
+
+	address := net.JoinHostPort(h.host, h.port)
+	client, err := grpc.NewClient(address, opts...)
 	if err != nil {
 		return fmt.Errorf("failed to dial: %w", err)
 	}
@@ -88,21 +97,14 @@ func (h *handler) subscribeGNMI(ctx context.Context, acc telegraf.Accumulator, t
 	if err := subscribeClient.Send(request); err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("failed to send subscription request: %w", err)
 	}
-
-	h.log.Debugf("Connection to gNMI device %s established", h.address)
-
-	// Used to report the status of the TCP connection to the device. If the
-	// GNMI connection goes down, but TCP is still up this will still report
-	// connected until the TCP connection times out.
-	connectStat := selfstat.Register("gnmi", "grpc_connection_status", map[string]string{"source": h.address})
 	connectStat.Set(1)
+	h.log.Debugf("Connection to gNMI device %s established", address)
 
-	defer h.log.Debugf("Connection to gNMI device %s closed", h.address)
+	defer h.log.Debugf("Connection to gNMI device %s closed", address)
 	for ctx.Err() == nil {
 		var reply *gnmi.SubscribeResponse
 		if reply, err = subscribeClient.Recv(); err != nil {
 			if !errors.Is(err, io.EOF) && ctx.Err() == nil {
-				connectStat.Set(0)
 				return fmt.Errorf("aborted gNMI subscription: %w", err)
 			}
 			break
@@ -121,8 +123,6 @@ func (h *handler) subscribeGNMI(ctx context.Context, acc telegraf.Accumulator, t
 			h.handleSubscribeResponseUpdate(acc, response, reply.GetExtension())
 		}
 	}
-
-	connectStat.Set(0)
 	return nil
 }
 
@@ -162,22 +162,32 @@ func (h *handler) handleSubscribeResponseUpdate(acc telegraf.Accumulator, respon
 
 	// Extract the path part valid for the whole set of updates if any
 	prefix := newInfoFromPath(response.Update.Prefix)
+	if h.enforceFirstNamespaceAsOrigin {
+		prefix.enforceFirstNamespaceAsOrigin()
+	}
 
 	// Add info to the tags
-	var err error
-	headerTags["source"], _, err = net.SplitHostPort(h.address)
-	if err != nil {
-		h.log.Errorf("unable to parse address %s: %v", h.address, err)
-	}
+	headerTags["source"] = h.host
 	if !prefix.empty() {
-		headerTags["path"] = prefix.FullPath()
+		headerTags["path"] = prefix.fullPath()
 	}
 
 	// Process and remove tag-updates from the response first so we can
 	// add all available tags to the metrics later.
 	var valueFields []updateField
 	for _, update := range response.Update.Update {
+		if update.Path == nil {
+			continue
+		}
+
+		if len(update.Path.Elem) == 0 && prefix.empty() {
+			continue
+		}
+
 		fullPath := prefix.append(update.Path)
+		if h.enforceFirstNamespaceAsOrigin {
+			prefix.enforceFirstNamespaceAsOrigin()
+		}
 		if update.Path.Origin != "" {
 			fullPath.origin = update.Path.Origin
 		}
@@ -192,7 +202,7 @@ func (h *handler) handleSubscribeResponseUpdate(acc telegraf.Accumulator, respon
 		for key, val := range headerTags {
 			tags[key] = val
 		}
-		for key, val := range fullPath.Tags(h.tagPathPrefix) {
+		for key, val := range fullPath.tags(h.tagPathPrefix) {
 			tags[key] = val
 		}
 
@@ -229,7 +239,7 @@ func (h *handler) handleSubscribeResponseUpdate(acc telegraf.Accumulator, respon
 		}
 
 		// Prepare tags from prefix
-		fieldTags := field.path.Tags(h.tagPathPrefix)
+		fieldTags := field.path.tags(h.tagPathPrefix)
 		tags := make(map[string]string, len(headerTags)+len(fieldTags))
 		for key, val := range headerTags {
 			tags[key] = val
@@ -256,7 +266,11 @@ func (h *handler) handleSubscribeResponseUpdate(acc telegraf.Accumulator, respon
 				h.emptyNameWarnShown = true
 			}
 		}
+
 		aliasInfo := newInfoFromString(aliasPath)
+		if h.enforceFirstNamespaceAsOrigin {
+			aliasInfo.enforceFirstNamespaceAsOrigin()
+		}
 
 		if tags["path"] == "" && h.guessPathStrategy == "subscription" {
 			tags["path"] = aliasInfo.String()
@@ -278,7 +292,7 @@ func (h *handler) handleSubscribeResponseUpdate(acc telegraf.Accumulator, respon
 				key = relative
 			} else {
 				// Otherwise use the last path element as the field key
-				key = field.path.Base()
+				key = field.path.base()
 			}
 			key = strings.ReplaceAll(key, "-", "_")
 		}
@@ -328,11 +342,12 @@ func guessPrefixFromUpdate(fields []updateField) string {
 		return ""
 	}
 	if len(fields) == 1 {
-		return fields[0].path.Dir()
+		return fields[0].path.dir()
 	}
+	segments := make([]segment, 0, len(fields[0].path.segments))
 	commonPath := &pathInfo{
 		origin:   fields[0].path.origin,
-		segments: append([]segment{}, fields[0].path.segments...),
+		segments: append(segments, fields[0].path.segments...),
 	}
 	for _, f := range fields[1:] {
 		commonPath.keepCommonPart(f.path)

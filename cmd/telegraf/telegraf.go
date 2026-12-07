@@ -34,21 +34,25 @@ import (
 var stop chan struct{}
 
 type GlobalFlags struct {
-	config                 []string
-	configDir              []string
-	testWait               int
-	configURLRetryAttempts int
-	configURLWatchInterval time.Duration
-	watchConfig            string
-	pidFile                string
-	plugindDir             string
-	password               string
-	oldEnvBehavior         bool
-	test                   bool
-	debug                  bool
-	once                   bool
-	quiet                  bool
-	unprotected            bool
+	config                  []string
+	configDir               []string
+	testWait                int
+	configURLRetryAttempts  int
+	configURLWatchInterval  time.Duration
+	watchConfig             string
+	watchInterval           time.Duration
+	watchDebounceInterval   time.Duration
+	pidFile                 string
+	plugindDir              string
+	password                string
+	oldEnvBehavior          bool
+	nonStrictEnvVars        bool
+	printPluginConfigSource bool
+	test                    bool
+	debug                   bool
+	once                    bool
+	quiet                   bool
+	unprotected             bool
 }
 
 type WindowFlags struct {
@@ -104,6 +108,8 @@ func (t *Telegraf) Init(pprofErr <-chan error, f Filters, g GlobalFlags, w Windo
 
 	// Set environment replacement behavior
 	config.OldEnvVarReplacement = g.oldEnvBehavior
+	config.NonStrictEnvVarHandling = g.nonStrictEnvVars
+	config.PrintPluginConfigSource = g.printPluginConfigSource
 }
 
 func (t *Telegraf) ListSecretStores() ([]string, error) {
@@ -213,7 +219,11 @@ func (t *Telegraf) watchLocalConfig(ctx context.Context, signals chan os.Signal,
 	var mytomb tomb.Tomb
 	var watcher watch.FileWatcher
 	if t.watchConfig == "poll" {
-		watcher = watch.NewPollingFileWatcher(fConfig)
+		if t.watchInterval > 0 {
+			watcher = watch.NewPollingFileWatcherWithDuration(fConfig, t.watchInterval)
+		} else {
+			watcher = watch.NewPollingFileWatcher(fConfig)
+		}
 	} else {
 		watcher = watch.NewInotifyFileWatcher(fConfig)
 	}
@@ -223,33 +233,111 @@ func (t *Telegraf) watchLocalConfig(ctx context.Context, signals chan os.Signal,
 		return
 	}
 	log.Printf("I! Config watcher started for %s\n", fConfig)
-	select {
-	case <-ctx.Done():
-		mytomb.Done()
-		return
-	case <-changes.Modified:
-		log.Printf("I! Config file/directory %q modified\n", fConfig)
-	case <-changes.Deleted:
-		// deleted can mean moved. wait a bit a check existence
-		<-time.After(time.Second)
-		if _, err := os.Stat(fConfig); err == nil {
-			log.Printf("I! Config file/directory %q overwritten\n", fConfig)
-		} else {
-			log.Printf("W! Config file/directory %q deleted\n", fConfig)
+
+	// Setup debounce timer
+	var reloadTimer *time.Timer
+	var reloadPending bool
+
+	if t.watchDebounceInterval > 0 {
+		reloadTimer = time.NewTimer(t.watchDebounceInterval)
+		if !reloadTimer.Stop() {
+			<-reloadTimer.C // Drain if already fired
 		}
-	case <-changes.Truncated:
-		log.Printf("I! Config file/directory %q truncated\n", fConfig)
-	case <-changes.Created:
-		log.Printf("I! Config directory %q has new file(s)\n", fConfig)
-	case <-mytomb.Dying():
-		log.Printf("I! Config watcher %q ended\n", fConfig)
-		return
 	}
-	mytomb.Done()
-	signals <- syscall.SIGHUP
+
+	// Update resetTimer function:
+	resetTimer := func(reason string) {
+		log.Printf("%s", reason)
+
+		if t.watchDebounceInterval == 0 {
+			// No debouncing - trigger immediately
+			select {
+			case signals <- syscall.SIGHUP:
+			case <-ctx.Done():
+				return
+			}
+			return
+		}
+
+		if !reloadPending {
+			reloadPending = true
+		}
+
+		// Properly drain and reset timer
+		if !reloadTimer.Stop() {
+			select {
+			case <-reloadTimer.C:
+			default:
+			}
+		}
+		reloadTimer.Reset(t.watchDebounceInterval)
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			if reloadTimer != nil {
+				reloadTimer.Stop()
+			}
+			mytomb.Done()
+			return
+
+		case <-changes.Modified:
+			resetTimer(fmt.Sprintf("I! Config file/directory %q modified\n", fConfig))
+
+		case <-changes.Deleted:
+			// Use select with timeout instead of blocking wait
+			timer := time.NewTimer(time.Second)
+			select {
+			case <-timer.C:
+				// Proceed with file existence check
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			}
+
+			var reason string
+			if _, err := os.Stat(fConfig); err == nil {
+				reason = fmt.Sprintf("I! Config file/directory %q overwritten\n", fConfig)
+			} else {
+				reason = fmt.Sprintf("W! Config file/directory %q deleted\n", fConfig)
+			}
+			resetTimer(reason)
+
+		case <-changes.Truncated:
+			resetTimer(fmt.Sprintf("I! Config file/directory %q truncated\n", fConfig))
+
+		case <-changes.Created:
+			resetTimer(fmt.Sprintf("I! Config directory %q has new file(s)\n", fConfig))
+
+		case <-func() <-chan time.Time {
+			if reloadTimer != nil {
+				return reloadTimer.C
+			}
+			// Return a channel that never fires when debouncing is disabled
+			return make(<-chan time.Time)
+		}():
+			if reloadPending {
+				log.Printf("I! Debounce period elapsed, triggering config reload for %q\n", fConfig)
+				select {
+				case signals <- syscall.SIGHUP:
+				case <-ctx.Done():
+					return
+				}
+				reloadPending = false
+			}
+
+		case <-mytomb.Dying():
+			if reloadTimer != nil {
+				reloadTimer.Stop()
+			}
+			log.Printf("I! Config watcher %q ended\n", fConfig)
+			return
+		}
+	}
 }
 
-func (t *Telegraf) watchRemoteConfigs(ctx context.Context, signals chan os.Signal, interval time.Duration, remoteConfigs []string) {
+func (*Telegraf) watchRemoteConfigs(ctx context.Context, signals chan os.Signal, interval time.Duration, remoteConfigs []string) {
 	configs := strings.Join(remoteConfigs, ", ")
 	log.Printf("I! Remote config watcher started for: %s\n", configs)
 
@@ -265,9 +353,20 @@ func (t *Telegraf) watchRemoteConfigs(ctx context.Context, signals chan os.Signa
 			return
 		case <-ticker.C:
 			for _, configURL := range remoteConfigs {
-				resp, err := http.Head(configURL) //nolint:gosec // user provided URL
+				req, err := http.NewRequest("HEAD", configURL, nil)
 				if err != nil {
-					log.Printf("W! Error fetching config URL, %s: %s\n", configURL, err)
+					log.Printf("W! Creating request for fetching config from %q failed: %v\n", configURL, err)
+					continue
+				}
+
+				if v, exists := os.LookupEnv("INFLUX_TOKEN"); exists {
+					req.Header.Add("Authorization", "Token "+v)
+				}
+				req.Header.Set("User-Agent", internal.ProductToken())
+
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					log.Printf("W! Fetching config from %q failed: %v\n", configURL, err)
 					continue
 				}
 				resp.Body.Close()
@@ -342,11 +441,11 @@ func (t *Telegraf) runAgent(ctx context.Context, reloadConfig bool) error {
 		}
 	}
 
-	if !(t.test || t.testWait != 0) && len(c.Outputs) == 0 {
-		return errors.New("no outputs found, did you provide a valid config file?")
+	if !t.test && t.testWait == 0 && len(c.Outputs) == 0 {
+		return errors.New("no outputs found, probably invalid config file provided")
 	}
 	if t.plugindDir == "" && len(c.Inputs) == 0 {
-		return errors.New("no inputs found, did you provide a valid config file?")
+		return errors.New("no inputs found, probably invalid config file provided")
 	}
 
 	if int64(c.Agent.Interval) <= 0 {
@@ -359,15 +458,16 @@ func (t *Telegraf) runAgent(ctx context.Context, reloadConfig bool) error {
 
 	// Setup logging as configured.
 	logConfig := &logger.Config{
-		Debug:               c.Agent.Debug || t.debug,
-		Quiet:               c.Agent.Quiet || t.quiet,
-		LogTarget:           c.Agent.LogTarget,
-		LogFormat:           c.Agent.LogFormat,
-		Logfile:             c.Agent.Logfile,
-		RotationInterval:    time.Duration(c.Agent.LogfileRotationInterval),
-		RotationMaxSize:     int64(c.Agent.LogfileRotationMaxSize),
-		RotationMaxArchives: c.Agent.LogfileRotationMaxArchives,
-		LogWithTimezone:     c.Agent.LogWithTimezone,
+		Debug:                   c.Agent.Debug || t.debug,
+		Quiet:                   c.Agent.Quiet || t.quiet,
+		LogTarget:               c.Agent.LogTarget,
+		LogFormat:               c.Agent.LogFormat,
+		Logfile:                 c.Agent.Logfile,
+		StructuredLogMessageKey: c.Agent.StructuredLogMessageKey,
+		RotationInterval:        time.Duration(c.Agent.LogfileRotationInterval),
+		RotationMaxSize:         int64(c.Agent.LogfileRotationMaxSize),
+		RotationMaxArchives:     c.Agent.LogfileRotationMaxArchives,
+		LogWithTimezone:         c.Agent.LogWithTimezone,
 	}
 
 	if err := logger.SetupLogging(logConfig); err != nil {
@@ -383,14 +483,14 @@ func (t *Telegraf) runAgent(ctx context.Context, reloadConfig bool) error {
 		len(outputs.Outputs),
 		len(secretstores.SecretStores),
 	)
-	log.Printf("I! Loaded inputs: %s", strings.Join(c.InputNames(), " "))
-	log.Printf("I! Loaded aggregators: %s", strings.Join(c.AggregatorNames(), " "))
-	log.Printf("I! Loaded processors: %s", strings.Join(c.ProcessorNames(), " "))
-	log.Printf("I! Loaded secretstores: %s", strings.Join(c.SecretstoreNames(), " "))
+	log.Printf("I! Loaded inputs: %s\n%s", strings.Join(c.InputNames(), " "), c.InputNamesWithSources())
+	log.Printf("I! Loaded aggregators: %s\n%s", strings.Join(c.AggregatorNames(), " "), c.AggregatorNamesWithSources())
+	log.Printf("I! Loaded processors: %s\n%s", strings.Join(c.ProcessorNames(), " "), c.ProcessorNamesWithSources())
+	log.Printf("I! Loaded secretstores: %s\n%s", strings.Join(c.SecretstoreNames(), " "), c.SecretstoreNamesWithSources())
 	if !t.once && (t.test || t.testWait != 0) {
 		log.Print("W! " + color.RedString("Outputs are not used in testing mode!"))
 	} else {
-		log.Printf("I! Loaded outputs: %s", strings.Join(c.OutputNames(), " "))
+		log.Printf("I! Loaded outputs: %s\n%s", strings.Join(c.OutputNames(), " "), c.OutputNamesWithSources())
 	}
 	log.Printf("I! Tags enabled: %s", c.ListTags())
 

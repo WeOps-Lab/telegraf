@@ -26,10 +26,6 @@ const (
 	defaultMaxUndeliveredMessages = 1000
 )
 
-type empty struct{}
-type semaphore chan empty
-
-// EventHub is the top level struct for this plugin
 type EventHub struct {
 	// Configuration
 	ConnectionString       string    `toml:"connection_string"`
@@ -42,8 +38,8 @@ type EventHub struct {
 	UserAgent              string    `toml:"user_agent"`
 	PartitionIDs           []string  `toml:"partition_ids"`
 	MaxUndeliveredMessages int       `toml:"max_undelivered_messages"`
-	EnqueuedTimeAsTs       bool      `toml:"enqueued_time_as_ts"`
-	IotHubEnqueuedTimeAsTs bool      `toml:"iot_hub_enqueued_time_as_ts"`
+	EnqueuedTimeAsTS       bool      `toml:"enqueued_time_as_ts"`
+	IotHubEnqueuedTimeAsTS bool      `toml:"iot_hub_enqueued_time_as_ts"`
 
 	// Metadata
 	ApplicationPropertyFields     []string `toml:"application_property_fields"`
@@ -70,28 +66,22 @@ type EventHub struct {
 	in     chan []telegraf.Metric
 }
 
+type (
+	empty     struct{}
+	semaphore chan empty
+)
+
 func (*EventHub) SampleConfig() string {
 	return sampleConfig
 }
 
-// SetParser sets the parser
-func (e *EventHub) SetParser(parser telegraf.Parser) {
-	e.parser = parser
-}
-
-// Gather function is unused
-func (*EventHub) Gather(telegraf.Accumulator) error {
-	return nil
-}
-
-// Init the EventHub ServiceInput
 func (e *EventHub) Init() (err error) {
 	if e.MaxUndeliveredMessages == 0 {
 		e.MaxUndeliveredMessages = defaultMaxUndeliveredMessages
 	}
 
 	// Set hub options
-	hubOpts := []eventhub.HubOption{}
+	hubOpts := make([]eventhub.HubOption, 0, 2)
 
 	if e.PersistenceDir != "" {
 		persister, err := persist.NewFilePersister(e.PersistenceDir)
@@ -118,7 +108,10 @@ func (e *EventHub) Init() (err error) {
 	return err
 }
 
-// Start the EventHub ServiceInput
+func (e *EventHub) SetParser(parser telegraf.Parser) {
+	e.parser = parser
+}
+
 func (e *EventHub) Start(acc telegraf.Accumulator) error {
 	e.in = make(chan []telegraf.Metric)
 
@@ -155,8 +148,21 @@ func (e *EventHub) Start(acc telegraf.Accumulator) error {
 	return nil
 }
 
+func (*EventHub) Gather(telegraf.Accumulator) error {
+	return nil
+}
+
+func (e *EventHub) Stop() {
+	err := e.hub.Close(context.Background())
+	if err != nil {
+		e.Log.Errorf("Error closing Event Hub connection: %v", err)
+	}
+	e.cancel()
+	e.wg.Wait()
+}
+
 func (e *EventHub) configureReceiver() []eventhub.ReceiveOption {
-	receiveOpts := []eventhub.ReceiveOption{}
+	receiveOpts := make([]eventhub.ReceiveOption, 0, 4)
 
 	if e.ConsumerGroup != "" {
 		receiveOpts = append(receiveOpts, eventhub.ReceiveWithConsumerGroup(e.ConsumerGroup))
@@ -293,7 +299,7 @@ func (e *EventHub) createMetrics(event *eventhub.Event) ([]telegraf.Metric, erro
 			metrics[i].AddField(e.SequenceNumberField, *event.SystemProperties.SequenceNumber)
 		}
 
-		if e.EnqueuedTimeAsTs {
+		if e.EnqueuedTimeAsTS {
 			metrics[i].SetTime(*event.SystemProperties.EnqueuedTime)
 		} else if e.EnqueuedTimeField != "" {
 			metrics[i].AddField(e.EnqueuedTimeField, (*event.SystemProperties.EnqueuedTime).UnixNano()/int64(time.Millisecond))
@@ -322,7 +328,7 @@ func (e *EventHub) createMetrics(event *eventhub.Event) ([]telegraf.Metric, erro
 			metrics[i].AddTag(e.IoTHubConnectionModuleIDTag, *event.SystemProperties.IoTHubConnectionModuleID)
 		}
 		if event.SystemProperties.IoTHubEnqueuedTime != nil {
-			if e.IotHubEnqueuedTimeAsTs {
+			if e.IotHubEnqueuedTimeAsTS {
 				metrics[i].SetTime(*event.SystemProperties.IoTHubEnqueuedTime)
 			} else if e.IoTHubEnqueuedTimeField != "" {
 				metrics[i].AddField(e.IoTHubEnqueuedTimeField, (*event.SystemProperties.IoTHubEnqueuedTime).UnixNano()/int64(time.Millisecond))
@@ -331,16 +337,6 @@ func (e *EventHub) createMetrics(event *eventhub.Event) ([]telegraf.Metric, erro
 	}
 
 	return metrics, nil
-}
-
-// Stop the EventHub ServiceInput
-func (e *EventHub) Stop() {
-	err := e.hub.Close(context.Background())
-	if err != nil {
-		e.Log.Errorf("Error closing Event Hub connection: %v", err)
-	}
-	e.cancel()
-	e.wg.Wait()
 }
 
 func init() {
