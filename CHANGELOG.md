@@ -1,6 +1,14 @@
 <!-- markdownlint-disable MD024 -->
 # Changelog
 
+## v0.6.1 [2026-12-09]
+
+### Features
+
+- `inputs.bklite_script` Allow collection intervals down to 10s. Intervals
+  shorter than 10s are still rejected at startup. The documented default
+  stays 60s, and the script timeout remains interval minus 1s.
+
 ## v0.6.0 [2026-12-07]
 
 ### Important Changes

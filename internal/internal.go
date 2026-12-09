@@ -41,7 +41,7 @@ var (
 // with build_version.txt). Upstream is the official Telegraf release and is
 // printed only by --upstream-version.
 var (
-	Version  = "0.6.0"
+	Version  = "0.6.1"
 	Upstream = "1.36.4"
 	Branch   = ""
 	Commit   = ""

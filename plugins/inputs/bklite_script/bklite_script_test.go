@@ -485,8 +485,19 @@ func TestIntervalMinimum(t *testing.T) {
 	p.Log = testutil.Logger{}
 	p.RunDir = t.TempDir()
 	p.Script = "echo 'x 1'"
-	p.Interval = config.Duration(10 * time.Second)
+	p.Interval = config.Duration(9 * time.Second)
 	require.ErrorContains(t, p.Init(), "interval must be at least")
+
+	accepted := New()
+	accepted.Log = testutil.Logger{}
+	accepted.RunDir = t.TempDir()
+	accepted.Script = "echo 'x 1'"
+	accepted.Interval = config.Duration(10 * time.Second)
+	if os.Geteuid() == 0 {
+		accepted.RunAs = "nobody"
+	}
+	require.NoError(t, accepted.Init())
+	require.Equal(t, 9*time.Second, accepted.runTimeout)
 }
 
 func TestTimeoutDerivedFromInterval(t *testing.T) {

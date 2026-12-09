@@ -27,14 +27,14 @@ See the [CONFIGURATION.md][CONFIGURATION.md] for more details.
 # Telegraf pipeline; failures are reported via bklite_script health metrics.
 #
 # Platform-enforced (not configurable in this plugin):
-#   - timeout is capped at interval-1s (default = cap; set interval >= 60s)
+#   - timeout is capped at interval-1s (default = cap; set interval >= 10s)
 #   - Linux: empty run_as inherits the Telegraf process user (including root);
 #     explicit non-root run_as drops privileges; explicit root / uid 0 is refused
 #   - Linux: CPU / memory / process limits (cgroup v2 and/or setrlimit)
 #   - per-instance file lock (no overlapping runs)
 #   - script body is never placed in process argv
 [[inputs.bklite_script]]
-  ## Collection interval. Must be at least 60s.
+  ## Collection interval. Must be at least 10s. Default remains 60s.
   interval = "60s"
 
   ## Optional script timeout. Unset or "0s" keeps interval-1s (same as
@@ -91,7 +91,7 @@ See the [CONFIGURATION.md][CONFIGURATION.md] for more details.
 
 | Field | Notes |
 |-------|--------|
-| `interval` | Required, **≥ 60s**. Telegraf collection interval for this input. |
+| `interval` | Required, **≥ 10s**. Telegraf collection interval for this input. Default example is 60s. |
 | `timeout` | Optional. Unset or `0` uses `interval - 1s`. Effective value is `min(timeout, interval - 1s)`. |
 | `script` / `script_env` | Script body. Written to a private file; **not** in argv. |
 | `interpreter` / `params` | How the file is executed. |
