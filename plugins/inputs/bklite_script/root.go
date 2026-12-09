@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	minInterval = 60 * time.Second
+	minInterval = 10 * time.Second
 
 	// Fixed BKLite sandbox defaults; not user-configurable.
 	platformMemoryLimitBytes = 256 * 1024 * 1024

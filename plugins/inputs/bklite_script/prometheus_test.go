@@ -50,9 +50,11 @@ func TestCheckRootPermission(t *testing.T) {
 }
 
 func TestDerivedTimeout(t *testing.T) {
+	require.Equal(t, 9*time.Second, derivedTimeout(10*time.Second))
 	require.Equal(t, 59*time.Second, derivedTimeout(60*time.Second))
 	require.Equal(t, 119*time.Second, derivedTimeout(120*time.Second))
-	require.Error(t, validateInterval(10*time.Second))
+	require.Error(t, validateInterval(9*time.Second))
+	require.NoError(t, validateInterval(10*time.Second))
 	require.NoError(t, validateInterval(60*time.Second))
 }
 
